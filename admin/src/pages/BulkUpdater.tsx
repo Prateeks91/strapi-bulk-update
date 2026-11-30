@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef, useMemo } from 'react';
+import React, { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import { useFetchClient, useNotification } from '@strapi/strapi/admin';
 import {
   Box,
@@ -194,6 +194,10 @@ import {
   getCellTooltipText,
   type ColumnDef,
   getAvailableColumnsForCollection,
+  resolveEntityLabel,
+  registerRelationOptions,
+  formatAttributeHeaderLabel,
+  resolveEffectiveRelationMeta,
 } from '../utils/gridEdit';
 
 export {
@@ -207,6 +211,10 @@ export {
   getCellTooltipText,
   type ColumnDef,
   getAvailableColumnsForCollection,
+  resolveEntityLabel,
+  registerRelationOptions,
+  formatAttributeHeaderLabel,
+  resolveEffectiveRelationMeta,
 } from '../utils/gridEdit';
 
 export interface SortOptionItem {
@@ -436,9 +444,13 @@ function renderHeaderCell(
 }
 
 /**
- * Flat helper: Formats attribute values, gracefully handling timestamps, relation objects, and arrays.
+ * Flat helper: Formats attribute values, gracefully handling timestamps, relation objects, arrays,
+ * and relation option lookups.
  */
-export function formatDisplayValue(val: any): string {
+export function formatDisplayValue(
+  val: any,
+  options?: Array<{ documentId?: string; id?: any; label?: string }>
+): string {
   if (val === undefined || val === null || val === '') {
     return '(empty / not set)';
   }
@@ -456,16 +468,16 @@ export function formatDisplayValue(val: any): string {
     return val
       .map((item) =>
         typeof item === 'object' && item !== null
-          ? item.name || item.title || item.email || item.username || item.documentId || item.id
-          : String(item)
+          ? resolveEntityLabel(item, options)
+          : resolveEntityLabel(item, options)
       )
       .join(', ');
   }
   if (typeof val === 'object' && val !== null) {
     if (val.isRelation && val.display) return val.display;
-    return val.name || val.title || val.email || val.username || val.documentId || val.id || JSON.stringify(val);
+    return resolveEntityLabel(val, options);
   }
-  return String(val);
+  return resolveEntityLabel(val, options);
 }
 
 /**
@@ -499,7 +511,9 @@ function renderCellContent(
   onToggleExpandDz?: () => void,
   filterQuery = '',
   gridCtx?: GridCellRenderContext,
-  cellTooltip?: string
+  cellTooltip?: string,
+  searchRelOptions?: Array<{ documentId: string; label: string }>,
+  relationOptions?: Array<{ documentId: string; label: string }>
 ): React.ReactNode {
   switch (colDef.key) {
     case 'select':
@@ -511,7 +525,7 @@ function renderCellContent(
       );
 
     case 'identifier': {
-      const mainText = entry.name || entry.title || `Entry #${entry.id || entry.documentId}`;
+      const mainText = entry.name || entry.title || entry.authorName || resolveEntityLabel(entry, searchRelOptions) || `Entry #${entry.id || entry.documentId}`;
       const dzField = Object.keys(entry).find(
         (k) => Array.isArray(entry[k]) && entry[k].length > 0 && entry[k].some((item: any) => item && item.__component)
       );
@@ -571,7 +585,7 @@ function renderCellContent(
         );
       }
       if (matches.length === 1 && !matches[0].componentUid) {
-        const displayStr = formatDisplayValue(matches[0].value);
+        const displayStr = formatDisplayValue(matches[0].value, searchRelOptions);
         const isUnset = displayStr === '(empty / not set)' || displayStr === '(empty / unlinked)';
         return (
           <Typography
@@ -596,7 +610,7 @@ function renderCellContent(
       return (
         <Flex direction="column" gap={1} alignItems="flex-start" style={{ maxWidth: 320 }}>
           {matches.map((m) => {
-            const displayStr = formatDisplayValue(m.value);
+            const displayStr = formatDisplayValue(m.value, searchRelOptions);
             const isMatchItem = qLower && displayStr.toLowerCase().includes(qLower);
             const occTooltip = `#${m.index} ${m.componentName || 'Item'}${m.componentId !== undefined ? ` (id: ${m.componentId})` : ''}: ${formatFullTooltipValue(m.value)}`;
             return (
@@ -653,8 +667,9 @@ function renderCellContent(
           </Typography>
         );
       }
+      const activeRelOpts = gridCtx?.relationOptions || relationOptions || searchRelOptions;
       if (matches.length === 1 && !matches[0].componentUid && !matches[0].path.includes('[#')) {
-        const displayStr = formatDisplayValue(matches[0].value);
+        const displayStr = formatDisplayValue(matches[0].value, activeRelOpts);
         const isUnset = displayStr === '(empty / not set)' || displayStr === '(empty / unlinked)';
         return (
           <Typography
@@ -677,7 +692,7 @@ function renderCellContent(
       return (
         <Flex direction="column" gap={1} alignItems="flex-start" style={{ maxWidth: 320 }}>
           {matches.map((m) => {
-            const displayStr = formatDisplayValue(m.value);
+            const displayStr = formatDisplayValue(m.value, activeRelOpts);
             const occTooltip = `#${m.index} ${m.componentName || 'Item'}${m.componentId !== undefined ? ` (id: ${m.componentId})` : ''}: ${formatFullTooltipValue(m.value)}`;
             return (
               <Flex
@@ -829,8 +844,9 @@ function renderCellContent(
           </Typography>
         );
       }
+      const targetRelOpts = gridCtx?.relationOptions || relationOptions || searchRelOptions;
       if (matches.length === 1 && !matches[0].componentUid) {
-        const displayStr = formatDisplayValue(matches[0].value);
+        const displayStr = formatDisplayValue(matches[0].value, targetRelOpts);
         const isUnset = displayStr === '(empty / not set)' || displayStr === '(empty / unlinked)';
         return (
           <Typography
@@ -853,7 +869,7 @@ function renderCellContent(
       return (
         <Flex direction="column" gap={1} alignItems="flex-start" style={{ maxWidth: 320 }}>
           {matches.map((m) => {
-            const displayStr = formatDisplayValue(m.value);
+            const displayStr = formatDisplayValue(m.value, targetRelOpts);
             const occTooltip = `#${m.index} ${m.componentName || 'Item'}${m.componentId !== undefined ? ` (id: ${m.componentId})` : ''}: ${formatFullTooltipValue(m.value)}`;
             return (
               <Flex
@@ -929,9 +945,16 @@ function renderCellContent(
         );
       }
 
+      const attrRelOpts =
+        attrName === searchAttribute
+          ? searchRelOptions
+          : attrName === selectedAttribute
+          ? (gridCtx?.relationOptions || relationOptions)
+          : (searchRelOptions || relationOptions);
+
       // If exactly 1 match and it's a standard scalar/direct property (not inside an array/component occurrence)
       if (matches.length === 1 && !matches[0].componentUid && !matches[0].path.includes('[#')) {
-        const displayStr = formatDisplayValue(matches[0].value);
+        const displayStr = formatDisplayValue(matches[0].value, attrRelOpts);
         return (
           <Typography
             title={cellTooltip || (displayStr === '(empty / not set)' ? undefined : displayStr)}
@@ -947,7 +970,7 @@ function renderCellContent(
       return (
         <Flex direction="column" gap={1} alignItems="flex-start" style={{ maxWidth: 320 }}>
           {matches.map((m, mIdx) => {
-            const displayStr = formatDisplayValue(m.value);
+            const displayStr = formatDisplayValue(m.value, attrRelOpts);
             const occTooltip = `#${m.index} ${m.componentName || 'Item'}${m.componentId !== undefined ? ` (id: ${m.componentId})` : ''}: ${formatFullTooltipValue(m.value)}`;
             return (
               <Flex
@@ -1108,7 +1131,9 @@ const BulkUpdater: React.FC = () => {
       setRelationOptionsLoading(true);
       const res = await get(`/bulk-updater/relation-options?targetUid=${encodeURIComponent(targetUid)}`);
       if (res.data && res.data.success) {
-        setRelationOptions(res.data.options || []);
+        const opts = res.data.options || [];
+        setRelationOptions(opts);
+        registerRelationOptions(opts);
       }
     } catch {
       setRelationOptions([]);
@@ -1150,7 +1175,9 @@ const BulkUpdater: React.FC = () => {
       setSearchRelationOptionsLoading(true);
       const res = await get(`/bulk-updater/relation-options?targetUid=${encodeURIComponent(targetUid)}`);
       if (res.data && res.data.success) {
-        setSearchRelationOptions(res.data.options || []);
+        const opts = res.data.options || [];
+        setSearchRelationOptions(opts);
+        registerRelationOptions(opts);
       }
     } catch {
       setSearchRelationOptions([]);
@@ -1171,14 +1198,6 @@ const BulkUpdater: React.FC = () => {
   const [validationRules, setValidationRules] = useState<ValidationRuleMeta[]>([]);
 
   const effectiveSearchAttribute = searchAttribute || selectedAttribute;
-
-  useEffect(() => {
-    if (effectiveSearchAttribute && relationsMeta[effectiveSearchAttribute]) {
-      fetchSearchRelationOptions(relationsMeta[effectiveSearchAttribute].targetUid);
-    } else {
-      setSearchRelationOptions([]);
-    }
-  }, [effectiveSearchAttribute, relationsMeta]);
 
   // Target Value Filter state ("Find items with a certain value first")
   const [filterOperator, setFilterOperator] = useState<FilterOperator>('none');
@@ -1673,10 +1692,26 @@ const BulkUpdater: React.FC = () => {
     return collections.find((c) => c.uid === selectedCollectionUid) || null;
   }, [collections, selectedCollectionUid]);
 
+  const getEffectiveRelMeta = useCallback(
+    (attr?: string): RelationMeta | undefined => {
+      return resolveEffectiveRelationMeta(attr, selectedCol?.relations, relationsMeta) as RelationMeta | undefined;
+    },
+    [selectedCol, relationsMeta]
+  );
+
+  useEffect(() => {
+    const activeRel = getEffectiveRelMeta(effectiveSearchAttribute);
+    if (effectiveSearchAttribute && activeRel) {
+      fetchSearchRelationOptions(activeRel.targetUid);
+    } else {
+      setSearchRelationOptions([]);
+    }
+  }, [effectiveSearchAttribute, getEffectiveRelMeta]);
+
   const activeAttrMeta = useMemo<AttributeMetaRich | undefined>(() => {
     if (!selectedAttribute) return undefined;
     const base = selectedCol?.attributesMeta?.[selectedAttribute] || attributesMeta[selectedAttribute];
-    const relMeta = selectedCol?.relations?.[selectedAttribute] || relationsMeta[selectedAttribute];
+    const relMeta = getEffectiveRelMeta(selectedAttribute);
     if (!base && !relMeta) return undefined;
     if (relMeta && (!base || !base.isRelation)) {
       return {
@@ -1687,7 +1722,7 @@ const BulkUpdater: React.FC = () => {
       };
     }
     return base;
-  }, [selectedAttribute, selectedCol, attributesMeta, relationsMeta]);
+  }, [selectedAttribute, selectedCol, attributesMeta, getEffectiveRelMeta]);
 
   const totalDirtyRecordsCount = useMemo(() => Object.keys(gridEdits).length, [gridEdits]);
   const totalDirtyCellsCount = useMemo(
@@ -1707,7 +1742,7 @@ const BulkUpdater: React.FC = () => {
   const handleGridCellCommit = React.useCallback(
     (entry: Entry, colUid: string, occ: EnumeratedClientOccurrence, newValue: any, validationError: string | null) => {
       const key = `${colUid}${KEY_SEP}${entry.documentId}`;
-      const recordLabel = entry.name || entry.title || entry.email || `Entry #${entry.id || entry.documentId}`;
+      const recordLabel = entry.name || entry.title || entry.authorName || entry.email || `Entry #${entry.id || entry.documentId}`;
       setGridEdits((prev) => {
         const existingRec = prev[key] || {
           uid: colUid,
@@ -1900,8 +1935,9 @@ const BulkUpdater: React.FC = () => {
       setSelectedRelationDocId('');
       setAttributeValue('');
 
-      if (newAttr && relationsMeta[newAttr]) {
-        fetchRelationOptions(relationsMeta[newAttr].targetUid);
+      const relForNewAttr = getEffectiveRelMeta(newAttr);
+      if (newAttr && relForNewAttr) {
+        fetchRelationOptions(relForNewAttr.targetUid);
       } else {
         setRelationOptions([]);
       }
@@ -1939,16 +1975,24 @@ const BulkUpdater: React.FC = () => {
     }
 
     return depthFilteredAttributes.map((attr) => {
-      const rel = relationsMeta[attr];
+      const rel = getEffectiveRelMeta(attr);
       const depth = getAttrDepth(attr);
+      const friendlyLabel = formatAttributeHeaderLabel(attr);
       const badgeText = rel ? `relation ${rel.targetDisplayName}` : depth > 0 ? `L${depth} component` : '';
-      const textValue = badgeText ? `${attr} ${badgeText}` : attr;
+      const textValue = `${attr} ${friendlyLabel} ${badgeText}`.trim();
       return (
         <ComboboxOption key={attr} value={attr} textValue={textValue}>
           <Flex justifyContent="space-between" alignItems="center" width="100%" gap={2}>
-            <Typography variant="omega" fontWeight={attr === selectedAttribute ? 'bold' : 'regular'}>
-              {attr}
-            </Typography>
+            <Box>
+              <Typography variant="omega" fontWeight={attr === selectedAttribute ? 'bold' : 'regular'}>
+                {friendlyLabel !== attr ? friendlyLabel : attr}
+              </Typography>
+              {friendlyLabel !== attr && (
+                <Typography variant="pi" textColor="neutral500" display="block">
+                  {attr}
+                </Typography>
+              )}
+            </Box>
             {rel ? (
               <Badge backgroundColor="secondary100" textColor="secondary700" size="S">
                 relation ➔ {rel.targetDisplayName}
@@ -1962,23 +2006,31 @@ const BulkUpdater: React.FC = () => {
         </ComboboxOption>
       );
     });
-  }, [depthFilteredAttributes, relationsMeta, selectedAttribute, componentDepth, attributesMeta]);
+  }, [depthFilteredAttributes, getEffectiveRelMeta, selectedAttribute, componentDepth, attributesMeta]);
 
   // Memoized Combobox options for Search Attribute (in Section 2)
   const memoizedSearchComboboxOptions = useMemo(() => {
     return (
       <>
         {depthFilteredAttributes.map((attr) => {
-          const rel = relationsMeta[attr];
+          const rel = getEffectiveRelMeta(attr);
           const depth = getAttrDepth(attr);
+          const friendlyLabel = formatAttributeHeaderLabel(attr);
           const badgeText = rel ? `relation ${rel.targetDisplayName}` : depth > 0 ? `L${depth} component` : '';
-          const textValue = badgeText ? `${attr} ${badgeText}` : attr;
+          const textValue = `${attr} ${friendlyLabel} ${badgeText}`.trim();
           return (
             <ComboboxOption key={`search_${attr}`} value={attr} textValue={textValue}>
               <Flex justifyContent="space-between" alignItems="center" width="100%" gap={2}>
-                <Typography variant="omega" fontWeight={attr === searchAttribute ? 'bold' : 'regular'}>
-                  {attr}
-                </Typography>
+                <Box>
+                  <Typography variant="omega" fontWeight={attr === searchAttribute ? 'bold' : 'regular'}>
+                    {friendlyLabel !== attr ? friendlyLabel : attr}
+                  </Typography>
+                  {friendlyLabel !== attr && (
+                    <Typography variant="pi" textColor="neutral500" display="block">
+                      {attr}
+                    </Typography>
+                  )}
+                </Box>
                 {rel ? (
                   <Badge backgroundColor="secondary100" textColor="secondary700" size="S">
                     relation ➔ {rel.targetDisplayName}
@@ -1994,7 +2046,7 @@ const BulkUpdater: React.FC = () => {
         })}
       </>
     );
-  }, [depthFilteredAttributes, relationsMeta, searchAttribute, selectedAttribute, componentDepth, attributesMeta]);
+  }, [depthFilteredAttributes, getEffectiveRelMeta, searchAttribute, selectedAttribute, componentDepth, attributesMeta]);
 
   const handleSearchAttributeChange = (newAttr: string) => {
     const finalAttr = newAttr === '__default__' ? '' : newAttr;
@@ -2136,6 +2188,7 @@ const BulkUpdater: React.FC = () => {
         if (!obj || typeof obj !== 'object') return false;
         if (testString(obj.name)) return true;
         if (testString(obj.title)) return true;
+        if (testString(obj.authorName)) return true;
         if (testString(obj.email)) return true;
         if (testString(obj.username)) return true;
         if (testString(obj.documentId)) return true;
@@ -3582,15 +3635,15 @@ const BulkUpdater: React.FC = () => {
                   {/* Value query input if needed */}
                   {(filterOperator === 'equals' || filterOperator === 'contains' || filterOperator === 'starts_with') && (
                     <Box style={{ flex: 1, minWidth: 200 }}>
-                      {effectiveSearchAttribute && relationsMeta[effectiveSearchAttribute] ? (
+                      {effectiveSearchAttribute && getEffectiveRelMeta(effectiveSearchAttribute) ? (
                         <Field.Root>
-                          <Field.Label>{`Target ${relationsMeta[effectiveSearchAttribute].targetDisplayName} Relation`}</Field.Label>
+                          <Field.Label>{`Target ${getEffectiveRelMeta(effectiveSearchAttribute)!.targetDisplayName} Relation`}</Field.Label>
                           <Combobox
                             autocomplete={{ type: 'list', filter: 'contains' }}
                             placeholder={
                               searchRelationOptionsLoading
                                 ? 'Loading entities...'
-                                : `Search & pick ${relationsMeta[effectiveSearchAttribute].targetDisplayName} or type text...`
+                                : `Search & pick ${getEffectiveRelMeta(effectiveSearchAttribute)!.targetDisplayName} or type text...`
                             }
                             value={filterQuery}
                             onClear={() => setFilterQuery('')}
@@ -4309,7 +4362,7 @@ const BulkUpdater: React.FC = () => {
                                     recordEdits,
                                     relationOptions,
                                     relationOptionsLoading,
-                                    relationIsMulti: Boolean(relationsMeta[selectedAttribute]?.isMulti),
+                                    relationIsMulti: Boolean(getEffectiveRelMeta(selectedAttribute)?.isMulti),
                                     validationRules,
                                     onCommitEdit: handleGridCellCommit,
                                     onResetEdit: handleGridCellReset,
@@ -4365,7 +4418,9 @@ const BulkUpdater: React.FC = () => {
                                             onToggleExpandDz,
                                             filterQuery,
                                             gridCtx,
-                                            cellTooltip
+                                            cellTooltip,
+                                            searchRelationOptions,
+                                            relationOptions
                                           )}
                                         </Td>
                                       );
@@ -4403,7 +4458,7 @@ const BulkUpdater: React.FC = () => {
                                             recordEdits={recordEdits}
                                             relationOptions={relationOptions}
                                             relationOptionsLoading={relationOptionsLoading}
-                                            relationIsMulti={Boolean(relationsMeta[selectedAttribute]?.isMulti)}
+                                            relationIsMulti={Boolean(getEffectiveRelMeta(selectedAttribute)?.isMulti)}
                                             validationRules={validationRules}
                                             onToggleDzBlock={toggleDzBlock}
                                             onCommitEdit={handleGridCellCommit}
@@ -4598,16 +4653,16 @@ const BulkUpdater: React.FC = () => {
                       )}
                     </Flex>
                   </Box>
-                ) : relationsMeta[selectedAttribute] ? (
+                ) : getEffectiveRelMeta(selectedAttribute) ? (
                   <Flex direction="column" gap={1} style={{ width: '100%' }}>
                     <Flex gap={2} alignItems="center" wrap="wrap">
                       <Typography variant="pi" fontWeight="bold" textColor="neutral700">
-                        Target {relationsMeta[selectedAttribute].targetDisplayName} Relation:
+                        Target {getEffectiveRelMeta(selectedAttribute)!.targetDisplayName} Relation:
                       </Typography>
                       <Badge backgroundColor="secondary100" textColor="secondary700">
-                        {relationsMeta[selectedAttribute].relationType} &rarr; {relationsMeta[selectedAttribute].targetDisplayName}
+                        {getEffectiveRelMeta(selectedAttribute)!.relationType} &rarr; {getEffectiveRelMeta(selectedAttribute)!.targetDisplayName}
                       </Badge>
-                      {relationsMeta[selectedAttribute].isMulti && (
+                      {getEffectiveRelMeta(selectedAttribute)!.isMulti && (
                         <Badge backgroundColor="primary100" textColor="primary700">
                           Multi-Relation
                         </Badge>
@@ -4616,10 +4671,10 @@ const BulkUpdater: React.FC = () => {
                     <Flex gap={2} alignItems="center" style={{ width: '100%' }}>
                       <Box style={{ flex: 1, minWidth: 200 }}>
                         <Field.Root>
-                          <Field.Label>{`Choose ${relationsMeta[selectedAttribute].targetDisplayName}`}</Field.Label>
+                          <Field.Label>{`Choose ${getEffectiveRelMeta(selectedAttribute)!.targetDisplayName}`}</Field.Label>
                           <Combobox
                             autocomplete={{ type: 'list', filter: 'contains' }}
-                            placeholder={relationOptionsLoading ? 'Loading entities...' : `Search & pick ${relationsMeta[selectedAttribute].targetDisplayName}...`}
+                            placeholder={relationOptionsLoading ? 'Loading entities...' : `Search & pick ${getEffectiveRelMeta(selectedAttribute)!.targetDisplayName}...`}
                             value={selectedRelationDocId}
                             onChange={(val: any) => {
                               const docId = val ? String(val) : '';
@@ -4643,7 +4698,7 @@ const BulkUpdater: React.FC = () => {
                           </Combobox>
                         </Field.Root>
                       </Box>
-                      {relationsMeta[selectedAttribute].isMulti && (
+                      {getEffectiveRelMeta(selectedAttribute)!.isMulti && (
                         <Box style={{ width: 170 }}>
                           <SingleSelect
                             label="Action Mode"
@@ -5540,13 +5595,13 @@ const BulkUpdater: React.FC = () => {
                         <Badge backgroundColor="secondary100" textColor="secondary700">
                           Grid Editing ({gridSerialized.totalEditCount} heterogeneous edits across {gridSerialized.targets.length} records)
                         </Badge>
-                      ) : relationsMeta[selectedAttribute] ? (
+                      ) : getEffectiveRelMeta(selectedAttribute) ? (
                         <span>
                           {selectedRelationDocId === '__clear__' ? (
                             <Badge backgroundColor="danger100" textColor="danger700">Clear / Unlink Relation</Badge>
                           ) : (
                             <Badge backgroundColor="secondary100" textColor="secondary700">
-                              {relationsMeta[selectedAttribute].isMulti ? `[${relationMode.toUpperCase()}] ` : ''}
+                              {getEffectiveRelMeta(selectedAttribute)!.isMulti ? `[${relationMode.toUpperCase()}] ` : ''}
                               {relationOptions.find((o) => o.documentId === selectedRelationDocId)?.label || selectedRelationDocId || '(none selected)'}
                             </Badge>
                           )}
@@ -6168,7 +6223,7 @@ const BulkUpdater: React.FC = () => {
         targetValueDisplay={
           gridEditMode
             ? `Grid Editing (${gridSerialized.totalEditCount} edits across ${gridSerialized.targets.length} records)`
-            : relationsMeta[selectedAttribute]
+            : getEffectiveRelMeta(selectedAttribute)
             ? (selectedRelationDocId === '__clear__'
                 ? 'Clear / Unlink Relation'
                 : relationOptions.find((o) => o.documentId === selectedRelationDocId)?.label || selectedRelationDocId || '(none)')

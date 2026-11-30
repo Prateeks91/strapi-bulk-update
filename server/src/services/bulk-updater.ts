@@ -14,6 +14,7 @@ import {
   enumerateOccurrences,
   coerceAndValidateFieldValue,
   resolveBatchTargets,
+  resolveRelationDisplayLabel,
   type AttributeMeta,
   type EditMode,
   type BulkTargetEntry,
@@ -62,6 +63,10 @@ let staticSchemaCache: {
   >;
   relationsMeta: Record<string, RelationMeta>;
 } | null = null;
+
+export function clearStaticSchemaCache(): void {
+  staticSchemaCache = null;
+}
 
 /**
  * Ensures consistent two-way mapping for timestamp aliases (updated_at <-> updatedAt,
@@ -476,9 +481,26 @@ export function buildDeepPopulate(
         populate[key] = true;
       }
     } else if (def.type === 'dynamiczone') {
-      populate[key] = {
-        populate: '*',
-      };
+      const dzComps = Array.isArray(def.components) ? def.components : [];
+      const onPopulate: Record<string, any> = {};
+      for (const compUid of dzComps) {
+        const comp = allComponents?.[compUid];
+        if (comp?.attributes) {
+          const subPopulate = buildDeepPopulate(comp.attributes, allComponents, depth + 1);
+          if (subPopulate && Object.keys(subPopulate).length > 0) {
+            onPopulate[compUid] = { populate: subPopulate };
+          }
+        }
+      }
+      if (Object.keys(onPopulate).length > 0) {
+        populate[key] = {
+          on: onPopulate,
+        };
+      } else {
+        populate[key] = {
+          populate: '*',
+        };
+      }
     } else if (def.type === 'relation' || def.type === 'media') {
       populate[key] = true;
     }
@@ -562,6 +584,22 @@ export function discoverComponentAttributes(
         };
         relationsByAttr[fullPath] = relMeta;
         allRelationsMeta[fullPath] = relMeta;
+        if (prefix && !relationsByAttr[prefix]) {
+          relationsByAttr[prefix] = relMeta;
+        }
+        if (compUid) {
+          const compClean = compUid.includes('.') ? compUid.split('.')[1] : compUid;
+          const compCleanUnder = compClean.replace(/-/g, '_');
+          const compCleanHyphen = compClean.replace(/_/g, '-');
+          const aliases = new Set([compUid, compClean, compCleanUnder, compCleanHyphen]);
+          for (const alias of aliases) {
+            const aliasSub = `${alias}.${subKey}`;
+            if (!relationsByAttr[aliasSub]) relationsByAttr[aliasSub] = relMeta;
+            if (!relationsByAttr[alias]) relationsByAttr[alias] = relMeta;
+            if (!allRelationsMeta[aliasSub]) allRelationsMeta[aliasSub] = relMeta;
+            if (!allRelationsMeta[alias]) allRelationsMeta[alias] = relMeta;
+          }
+        }
         attributesMeta[fullPath] = buildRichAttributeMeta(subAttr, {
           depth: currentDepth,
           type: 'relation',
@@ -655,7 +693,17 @@ export function getAllNestedValues(obj: any, path: string): DynamicZoneItemMatch
     rootTarget.forEach((item, idx) => {
       if (!item || typeof item !== 'object') return;
       if (parsed.targetIndex !== undefined && idx !== parsed.targetIndex) return;
-      if (parsed.targetComponentUid && item.__component !== parsed.targetComponentUid) return;
+      const itemComp = item.__component;
+      const targetComp = parsed.targetComponentUid;
+      const compMatches =
+        !targetComp ||
+        itemComp === targetComp ||
+        (itemComp && (
+          itemComp.toLowerCase() === targetComp.toLowerCase() ||
+          itemComp.split('.')[1]?.toLowerCase() === targetComp.toLowerCase() ||
+          itemComp.toLowerCase().replace(/[-_]/g, '') === targetComp.toLowerCase().replace(/[-_]/g, '')
+        ));
+      if (!compMatches) return;
 
       const compSchema = (global as any).strapi?.components?.[item.__component];
       const fieldInSchema = tail.length > 0 && compSchema?.attributes
@@ -2019,10 +2067,10 @@ async function executeBatchInternal(
             let oldDisplay = '';
             if (isMulti && Array.isArray(currentRel)) {
               oldDocIds = currentRel.map((r: any) => r.documentId).filter(Boolean);
-              oldDisplay = currentRel.map((r: any) => r.name || r.title || r.email || r.documentId).join(', ') || '(empty)';
+              oldDisplay = currentRel.map((r: any) => resolveRelationDisplayLabel(r)).join(', ') || '(empty)';
             } else if (currentRel) {
               oldDocIds = currentRel.documentId ? [currentRel.documentId] : [];
-              oldDisplay = currentRel.name || currentRel.title || currentRel.email || currentRel.documentId || '(empty)';
+              oldDisplay = resolveRelationDisplayLabel(currentRel) || '(empty)';
             } else {
               oldDisplay = '(unlinked / none)';
             }
@@ -3232,6 +3280,8 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
                 return (
                   testSingleValue(v.name) ||
                   testSingleValue(v.title) ||
+                  testSingleValue(v.authorName) ||
+                  testSingleValue(v.label) ||
                   testSingleValue(v.email) ||
                   testSingleValue(v.username) ||
                   testSingleValue(v.documentId) ||
@@ -3347,8 +3397,44 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
         sort: { createdAt: 'desc' },
       });
 
+      const targetCt = strapi.contentTypes[targetUid];
+      const mainField = targetCt?.info?.mainField;
+      const schemaAttrs = targetCt?.attributes || {};
+      const candidateFields = [
+        'name',
+        'title',
+        'authorName',
+        'label',
+        'heading',
+        'subject',
+        'fullName',
+        'username',
+        'email',
+        'slug',
+      ];
+      const systemAttrs = ['createdAt', 'updatedAt', 'publishedAt', 'locale', 'createdBy', 'updatedBy'];
+      const stringAttr = Object.keys(schemaAttrs).find(
+        (k) => !systemAttrs.includes(k) && ['string', 'text', 'uid'].includes(schemaAttrs[k]?.type)
+      );
+
       const options = (docs || []).map((doc: any) => {
-        const label = doc.name || doc.title || doc.email || doc.username || `Entry #${doc.id || doc.documentId}`;
+        let label = '';
+        if (mainField && doc[mainField] !== undefined && doc[mainField] !== null && String(doc[mainField]).trim() !== '') {
+          label = String(doc[mainField]).trim();
+        } else {
+          for (const cand of candidateFields) {
+            if (doc[cand] !== undefined && doc[cand] !== null && String(doc[cand]).trim() !== '') {
+              label = String(doc[cand]).trim();
+              break;
+            }
+          }
+          if (!label && stringAttr && doc[stringAttr] !== undefined && doc[stringAttr] !== null && String(doc[stringAttr]).trim() !== '') {
+            label = String(doc[stringAttr]).trim();
+          }
+        }
+        if (!label) {
+          label = `Entry #${doc.id || doc.documentId}`;
+        }
         return {
           documentId: doc.documentId,
           label,
@@ -3823,10 +3909,10 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
             let oldDisplay = '';
             if (isMulti && Array.isArray(currentRel)) {
               oldDocIds = currentRel.map((r: any) => r.documentId).filter(Boolean);
-              oldDisplay = currentRel.map((r: any) => r.name || r.title || r.email || r.documentId).join(', ') || '(empty)';
+              oldDisplay = currentRel.map((r: any) => resolveRelationDisplayLabel(r)).join(', ') || '(empty)';
             } else if (currentRel) {
               oldDocIds = currentRel.documentId ? [currentRel.documentId] : [];
-              oldDisplay = currentRel.name || currentRel.title || currentRel.email || currentRel.documentId || '(empty)';
+              oldDisplay = resolveRelationDisplayLabel(currentRel) || '(empty)';
             } else {
               oldDisplay = '(unlinked / none)';
             }

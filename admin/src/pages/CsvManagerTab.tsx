@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useFetchClient, useNotification } from '@strapi/strapi/admin';
 import {
   Box,
@@ -32,7 +32,7 @@ import {
 import { isAbortError } from '../utils/isAbortError';
 import { useBulkUpdaterRBAC } from '../hooks/useBulkUpdaterRBAC';
 import { getEntryLifecycleStatus, Entry, PendingBatch } from '../utils/lifecycleStatus';
-import { getAvailableColumnsForCsvExport, type ColumnDef } from '../utils/gridEdit';
+import { getAvailableColumnsForCsvExport, type ColumnDef, registerRelationOptions, resolveEffectiveRelationMeta, formatAttributeHeaderLabel } from '../utils/gridEdit';
 import {
   type CsvExportMode,
   type FilterOperator,
@@ -49,6 +49,7 @@ interface CollectionModel {
   singularName: string;
   pluralName: string;
   attributes: string[];
+  relations?: Record<string, RelationMeta>;
   totalEntries?: number;
 }
 
@@ -305,20 +306,30 @@ export default function CsvManagerTab() {
   const getAttrDepth = (attr: string): number =>
     attributesMeta[attr]?.depth ?? (attr.includes('.') ? attr.split('.').length - 1 : 0);
 
+  const getEffectiveRelMeta = useCallback(
+    (attr?: string): RelationMeta | undefined => {
+      return resolveEffectiveRelationMeta(attr, selectedCol?.relations, relationsMeta) as RelationMeta | undefined;
+    },
+    [selectedCol, relationsMeta]
+  );
+
   useEffect(() => {
-    if (searchAttribute && relationsMeta[searchAttribute]) {
-      fetchSearchRelationOptions(relationsMeta[searchAttribute].targetUid);
+    const activeRel = getEffectiveRelMeta(searchAttribute);
+    if (searchAttribute && activeRel) {
+      fetchSearchRelationOptions(activeRel.targetUid);
     } else {
       setSearchRelationOptions([]);
     }
-  }, [searchAttribute, relationsMeta]);
+  }, [searchAttribute, getEffectiveRelMeta]);
 
   const fetchSearchRelationOptions = async (targetUid: string) => {
     try {
       setSearchRelationOptionsLoading(true);
       const res = await get(`/bulk-updater/relation-options?targetUid=${encodeURIComponent(targetUid)}`);
       if (res.data && res.data.success) {
-        setSearchRelationOptions(res.data.options || []);
+        const opts = res.data.options || [];
+        setSearchRelationOptions(opts);
+        registerRelationOptions(opts);
       }
     } catch {
       setSearchRelationOptions([]);
@@ -1153,16 +1164,24 @@ export default function CsvManagerTab() {
                     }}
                   >
                     {(selectedCol?.attributes || []).map((attr) => {
-                      const rel = relationsMeta[attr];
+                      const rel = getEffectiveRelMeta(attr);
                       const depth = getAttrDepth(attr);
+                      const friendlyLabel = formatAttributeHeaderLabel(attr);
                       const badgeText = rel ? `relation ${rel.targetDisplayName}` : depth > 0 ? `L${depth} component` : '';
-                      const textValue = badgeText ? `${attr} ${badgeText}` : attr;
+                      const textValue = `${attr} ${friendlyLabel} ${badgeText}`.trim();
                       return (
                         <ComboboxOption key={`search_${attr}`} value={attr} textValue={textValue}>
                           <Flex justifyContent="space-between" alignItems="center" width="100%" gap={2}>
-                            <Typography variant="omega" fontWeight={attr === searchAttribute ? 'bold' : 'regular'}>
-                              {attr}
-                            </Typography>
+                            <Box>
+                              <Typography variant="omega" fontWeight={attr === searchAttribute ? 'bold' : 'regular'}>
+                                {friendlyLabel !== attr ? friendlyLabel : attr}
+                              </Typography>
+                              {friendlyLabel !== attr && (
+                                <Typography variant="pi" textColor="neutral500" display="block">
+                                  {attr}
+                                </Typography>
+                              )}
+                            </Box>
                             {rel ? (
                               <Badge backgroundColor="secondary100" textColor="secondary700" size="S">
                                 relation ➔ {rel.targetDisplayName}
@@ -1204,13 +1223,13 @@ export default function CsvManagerTab() {
                     <Typography variant="pi" fontWeight="bold" textColor="neutral800" marginBottom={1} display="block">
                       {searchAttribute ? `Value for "${searchAttribute}"` : 'Value to match'}
                     </Typography>
-                    {searchAttribute && relationsMeta[searchAttribute] ? (
+                    {searchAttribute && getEffectiveRelMeta(searchAttribute) ? (
                       <Combobox
                         autocomplete={{ type: 'list', filter: 'contains' }}
                         placeholder={
                           searchRelationOptionsLoading
                             ? 'Loading entities...'
-                            : `Search & pick ${relationsMeta[searchAttribute].targetDisplayName} or type text...`
+                            : `Search & pick ${getEffectiveRelMeta(searchAttribute)!.targetDisplayName} or type text...`
                         }
                         value={filterQuery}
                         onClear={() => setFilterQuery('')}
