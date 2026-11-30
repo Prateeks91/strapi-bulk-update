@@ -338,6 +338,135 @@ export function areClientValuesEqual(a: any, b: any): boolean {
   return String(na) === String(nb);
 }
 
+/**
+ * Shared registry / lookup cache for relation labels across sessions.
+ * Maps entity documentId or id to resolved display label.
+ */
+const relationLabelRegistry = new Map<string, string>();
+
+export function registerRelationLabel(key: string | number, label: string): void {
+  if (key !== undefined && key !== null && label && typeof label === 'string' && label.trim()) {
+    relationLabelRegistry.set(String(key).trim(), label.trim());
+  }
+}
+
+export function registerRelationOptions(
+  options?: Array<{ documentId?: string; id?: any; label?: string }>
+): void {
+  if (Array.isArray(options)) {
+    for (const opt of options) {
+      if (opt && opt.label) {
+        if (opt.documentId) registerRelationLabel(opt.documentId, opt.label);
+        if (opt.id !== undefined && opt.id !== null) registerRelationLabel(opt.id, opt.label);
+      }
+    }
+  }
+}
+
+export function getCachedRelationLabel(key?: any): string | undefined {
+  if (key === undefined || key === null) return undefined;
+  return relationLabelRegistry.get(String(key).trim());
+}
+
+/**
+ * Resolves a human-readable display label for an entity or relation record.
+ * Supports standard fields (name, title, authorName, label, heading, etc.),
+ * compound names, custom non-system string attributes, registry lookups, and graceful fallbacks.
+ */
+export function resolveEntityLabel(
+  item: any,
+  options?: Array<{ documentId?: string; id?: any; label?: string }>
+): string {
+  if (item === undefined || item === null) return '';
+  if (typeof item !== 'object') {
+    const s = String(item).trim();
+    if (options && Array.isArray(options)) {
+      const match = options.find((o) => o.documentId === s || String(o.id) === s);
+      if (match?.label) return match.label.trim();
+    }
+    const cached = getCachedRelationLabel(s);
+    if (cached) return cached;
+    return s;
+  }
+  if (item.label && typeof item.label === 'string' && item.label.trim()) {
+    return item.label.trim();
+  }
+  const candidateFields = [
+    'name',
+    'title',
+    'authorName',
+    'label',
+    'heading',
+    'subject',
+    'fullName',
+    'username',
+    'email',
+    'slug',
+  ];
+  for (const field of candidateFields) {
+    if (item[field] !== undefined && item[field] !== null && String(item[field]).trim() !== '') {
+      const resolved = String(item[field]).trim();
+      if (item.documentId) registerRelationLabel(item.documentId, resolved);
+      if (item.id !== undefined && item.id !== null) registerRelationLabel(item.id, resolved);
+      return resolved;
+    }
+  }
+  if (item.firstname || item.lastname) {
+    const fn = [item.firstname, item.lastname].filter(Boolean).join(' ').trim();
+    if (fn) {
+      if (item.documentId) registerRelationLabel(item.documentId, fn);
+      if (item.id !== undefined && item.id !== null) registerRelationLabel(item.id, fn);
+      return fn;
+    }
+  }
+  const systemKeys = new Set([
+    'id',
+    'documentId',
+    'createdAt',
+    'updatedAt',
+    'publishedAt',
+    'locale',
+    'createdBy',
+    'updatedBy',
+    '__component',
+    'isRelation',
+    'relationType',
+    'targetUid',
+    'targetDisplayName',
+    'isMulti',
+    'mode',
+    'documentIds',
+  ]);
+  for (const [k, v] of Object.entries(item)) {
+    if (!systemKeys.has(k) && typeof v === 'string' && v.trim() !== '') {
+      const resolved = v.trim();
+      if (item.documentId) registerRelationLabel(item.documentId, resolved);
+      if (item.id !== undefined && item.id !== null) registerRelationLabel(item.id, resolved);
+      return resolved;
+    }
+  }
+
+  // Check if this entity's documentId or id has a known label in options or relationLabelRegistry
+  if (item.documentId) {
+    if (options && Array.isArray(options)) {
+      const match = options.find((o) => o.documentId === item.documentId);
+      if (match?.label) return match.label.trim();
+    }
+    const cached = getCachedRelationLabel(item.documentId);
+    if (cached) return cached;
+  }
+  if (item.id !== undefined && item.id !== null) {
+    if (options && Array.isArray(options)) {
+      const match = options.find((o) => String(o.id) === String(item.id));
+      if (match?.label) return match.label.trim();
+    }
+    const cached = getCachedRelationLabel(item.id);
+    if (cached) return cached;
+  }
+
+  return item.documentId || (item.id !== undefined && item.id !== null ? `Entry #${item.id}` : JSON.stringify(item));
+}
+
 export function extractRelationEditCommand(rawVal: any, currentDisplayVal?: any, isMulti = false): {
   mode: 'set' | 'connect' | 'disconnect' | 'clear';
   documentIds: string[];
@@ -354,14 +483,14 @@ export function extractRelationEditCommand(rawVal: any, currentDisplayVal?: any,
     return {
       mode: 'set',
       documentIds: rawVal.map((r: any) => r?.documentId).filter(Boolean),
-      label: rawVal.map((r: any) => r?.name || r?.title || r?.email || r?.documentId).filter(Boolean).join(', '),
+      label: rawVal.map((r: any) => resolveEntityLabel(r)).filter(Boolean).join(', '),
     };
   }
   if (rawVal && typeof rawVal === 'object' && rawVal.documentId) {
     return {
       mode: 'set',
       documentIds: [rawVal.documentId],
-      label: rawVal.name || rawVal.title || rawVal.email || rawVal.documentId,
+      label: resolveEntityLabel(rawVal),
     };
   }
   if (typeof rawVal === 'string') {
@@ -750,7 +879,17 @@ export function getAllNestedValues(
     rootTarget.forEach((item, idx) => {
       if (!item || typeof item !== 'object') return;
       if (parsed.targetIndex !== undefined && idx !== parsed.targetIndex) return;
-      if (parsed.targetComponentUid && item.__component !== parsed.targetComponentUid) return;
+      const itemComp = item.__component;
+      const targetComp = parsed.targetComponentUid;
+      const compMatches =
+        !targetComp ||
+        itemComp === targetComp ||
+        (itemComp && (
+          itemComp.toLowerCase() === targetComp.toLowerCase() ||
+          itemComp.split('.')[1]?.toLowerCase() === targetComp.toLowerCase() ||
+          itemComp.toLowerCase().replace(/[-_]/g, '') === targetComp.toLowerCase().replace(/[-_]/g, '')
+        ));
+      if (!compMatches) return;
 
       const subPath = tail.join('.');
       const scopedPath = item.__component ? `${head}[${item.__component}].${subPath}` : '';
@@ -830,6 +969,103 @@ export interface CollectionModelLike {
   attributes: string[];
 }
 
+export function formatAttributeHeaderLabel(attr: string): string {
+  if (!attr) return '';
+  if (attr === 'updated_at' || attr === 'updatedAt') return 'Updated At';
+  if (attr === 'created_at' || attr === 'createdAt') return 'Created At';
+  if (attr === 'published_at' || attr === 'publishedAt') return 'Published At';
+
+  const bracketMatch = attr.match(/^([^.[]+)\[([^\]]+)\](?:\.(.+))?$/);
+  if (bracketMatch) {
+    const root = bracketMatch[1].replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase());
+    const comp = formatComponentName(bracketMatch[2]);
+    const sub = bracketMatch[3]
+      ? bracketMatch[3].split('.').map((s) => s.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase())).join(' > ')
+      : '';
+    return sub ? `${root} [${comp}] > ${sub}` : `${root} [${comp}]`;
+  }
+  if (attr.includes('.')) {
+    return attr
+      .split('.')
+      .map((s) => s.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()))
+      .join(' > ');
+  }
+  return attr.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase());
+}
+
+export interface RelationMetaLike {
+  isRelation: boolean;
+  relationType: string;
+  targetUid: string;
+  targetDisplayName: string;
+  isMulti: boolean;
+}
+
+export function resolveEffectiveRelationMeta(
+  attr?: string,
+  colRelations?: Record<string, RelationMetaLike>,
+  globalRelationsMeta?: Record<string, RelationMetaLike>
+): RelationMetaLike | undefined {
+  if (!attr) return undefined;
+  const rels = colRelations;
+  if (rels) {
+    // 1. Direct key match
+    if (rels[attr]) return rels[attr];
+
+    // 2. Normalized alphanumeric match
+    const norm = attr.toLowerCase().replace(/[-_ /]/g, '');
+    for (const k of Object.keys(rels)) {
+      if (k.toLowerCase().replace(/[-_ /]/g, '') === norm) return rels[k];
+    }
+
+    // 3. Prefix match
+    for (const k of Object.keys(rels)) {
+      if (k.startsWith(`${attr}.`) || k.toLowerCase().startsWith(`${attr.toLowerCase()}.`)) {
+        return rels[k];
+      }
+    }
+
+    // 4. Bracketed component-scoped dynamic zone match (e.g. dynamic_zone[sections.expert-banner].author)
+    const attrLeaf = attr.includes('.') ? attr.split('.').pop()! : '';
+    for (const [k, rel] of Object.entries(rels)) {
+      const bracketMatch = k.match(/\[([^\]]+)\](?:\.(.+))?/);
+      if (bracketMatch) {
+        const compUid = bracketMatch[1];
+        const compClean = compUid.includes('.') ? compUid.split('.')[1] : compUid;
+        const normComp = compClean.toLowerCase().replace(/[-_ /]/g, '');
+        const subPath = bracketMatch[2] || '';
+        const normSub = subPath.toLowerCase().replace(/[-_ /]/g, '');
+
+        if (
+          normComp === norm ||
+          compUid.toLowerCase() === attr.toLowerCase() ||
+          compClean.toLowerCase() === attr.toLowerCase() ||
+          (attrLeaf && normSub === attrLeaf.toLowerCase().replace(/[-_ /]/g, '') && (norm.includes(normComp) || attr.toLowerCase().includes(compUid.toLowerCase())))
+        ) {
+          return rel;
+        }
+      }
+    }
+
+    // 5. Sub-path match (e.g. attr = 'author' -> matches 'dynamic_zone.author')
+    for (const [k, rel] of Object.entries(rels)) {
+      if (k.endsWith(`.${attr}`) || k.toLowerCase().endsWith(`.${attr.toLowerCase()}`)) {
+        return rel;
+      }
+    }
+  }
+
+  if (globalRelationsMeta) {
+    if (globalRelationsMeta[attr]) return globalRelationsMeta[attr];
+    const norm = attr.toLowerCase().replace(/[-_ /]/g, '');
+    for (const k of Object.keys(globalRelationsMeta)) {
+      if (k.toLowerCase().replace(/[-_ /]/g, '') === norm) return globalRelationsMeta[k];
+    }
+  }
+
+  return undefined;
+}
+
 /**
  * Flat helper: Generates the list of available columns for a given collection model.
  * Zero deep nesting: returns a flat array of ColumnDef.
@@ -860,26 +1096,7 @@ export function getAvailableColumnsForCollection(
     if (attr === 'name' || attr === 'title' || attr === selectedAttribute || (searchAttribute && attr === searchAttribute)) {
       return;
     }
-    let formattedLabel = attr;
-    if (attr === 'updated_at' || attr === 'updatedAt') {
-      formattedLabel = 'Updated At';
-    } else if (attr === 'created_at' || attr === 'createdAt') {
-      formattedLabel = 'Created At';
-    } else if (attr === 'published_at' || attr === 'publishedAt') {
-      formattedLabel = 'Published At';
-    } else {
-      const bracketMatch = attr.match(/^([^.[]+)\[([^\]]+)\]\.(.+)$/);
-      if (bracketMatch) {
-        const root = bracketMatch[1].charAt(0).toUpperCase() + bracketMatch[1].slice(1);
-        const comp = formatComponentName(bracketMatch[2]);
-        const sub = bracketMatch[3].split('.').map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join(' > ');
-        formattedLabel = `${root} [${comp}] > ${sub}`;
-      } else if (attr.includes('.')) {
-        formattedLabel = attr.split('.').map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join(' > ');
-      } else {
-        formattedLabel = attr.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase());
-      }
-    }
+    const formattedLabel = formatAttributeHeaderLabel(attr);
 
     cols.push({
       key: `attr_${attr}`,
@@ -921,16 +1138,7 @@ export function getAvailableColumnsForCollection(
 
   // Dedicated search attribute column if searchAttribute differs from selectedAttribute
   if (searchAttribute && searchAttribute !== selectedAttribute) {
-    let formattedSearchLabel = searchAttribute;
-    const bracketMatch = searchAttribute.match(/^([^.[]+)\[([^\]]+)\]\.(.+)$/);
-    if (bracketMatch) {
-      const root = bracketMatch[1].charAt(0).toUpperCase() + bracketMatch[1].slice(1);
-      const comp = formatComponentName(bracketMatch[2]);
-      const sub = bracketMatch[3].split('.').map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join(' > ');
-      formattedSearchLabel = `${root} [${comp}] > ${sub}`;
-    } else if (searchAttribute.includes('.')) {
-      formattedSearchLabel = searchAttribute.split('.').map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join(' > ');
-    }
+    const formattedSearchLabel = formatAttributeHeaderLabel(searchAttribute);
 
     cols.push({
       key: 'search_attr',
@@ -942,18 +1150,7 @@ export function getAvailableColumnsForCollection(
 
   // Current Value & Target Updated Value columns (only if an update attribute has been selected)
   if (selectedAttribute && selectedAttribute.trim()) {
-    let formattedTargetLabel = selectedAttribute;
-    const bracketMatch = selectedAttribute.match(/^([^.[]+)\[([^\]]+)\]\.(.+)$/);
-    if (bracketMatch) {
-      const root = bracketMatch[1].charAt(0).toUpperCase() + bracketMatch[1].slice(1);
-      const comp = formatComponentName(bracketMatch[2]);
-      const sub = bracketMatch[3].split('.').map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join(' > ');
-      formattedTargetLabel = `${root} [${comp}] > ${sub}`;
-    } else if (selectedAttribute.includes('.')) {
-      formattedTargetLabel = selectedAttribute.split('.').map((s) => s.charAt(0).toUpperCase() + s.slice(1)).join(' > ');
-    } else {
-      formattedTargetLabel = selectedAttribute.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase());
-    }
+    const formattedTargetLabel = formatAttributeHeaderLabel(selectedAttribute);
 
     cols.push({
       key: 'current_attr',
@@ -1092,18 +1289,25 @@ export function formatFullTooltipValue(val: any): string {
     return isNaN(val.getTime()) ? '(invalid date)' : val.toISOString();
   }
   if (typeof val === 'string') {
+    const cached = getCachedRelationLabel(val);
+    if (cached) return cached;
     return val;
   }
   if (Array.isArray(val)) {
     if (val.length === 0) return '(empty array)';
-    try {
-      return JSON.stringify(val, null, 2);
-    } catch {
-      return String(val);
-    }
+    return val
+      .map((item) =>
+        typeof item === 'object' && item !== null
+          ? resolveEntityLabel(item)
+          : getCachedRelationLabel(item) || String(item)
+      )
+      .join(', ');
   }
   if (typeof val === 'object') {
     if (val.isRelation && val.display) return val.display;
+    if (val.documentId || val.authorName || val.name || val.title) {
+      return resolveEntityLabel(val);
+    }
     try {
       return JSON.stringify(val, null, 2);
     } catch {
@@ -1131,7 +1335,7 @@ export function getCellTooltipText(
       return undefined;
 
     case 'identifier': {
-      const mainText = entry.name || entry.title || `Entry #${entry.id || entry.documentId}`;
+      const mainText = resolveEntityLabel(entry) || `Entry #${entry.id || entry.documentId}`;
       const parts = [String(mainText)];
       if (entry.documentId) parts.push(`Document ID: ${entry.documentId}`);
       if (entry.id && String(entry.id) !== String(entry.documentId)) parts.push(`ID: ${entry.id}`);

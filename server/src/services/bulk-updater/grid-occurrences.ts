@@ -321,19 +321,70 @@ export function enumerateOccurrences(
   return results;
 }
 
+/**
+ * Resolves a human-readable display label for a relation entity.
+ * Checks candidate fields (name, title, authorName, label, heading, etc.),
+ * compound names, custom non-system string attributes, and falls back to documentId.
+ */
+export function resolveRelationDisplayLabel(r: any): string {
+  if (!r || typeof r !== 'object') return String(r ?? '');
+  if (r.label && typeof r.label === 'string' && r.label.trim()) return r.label.trim();
+  const candidates = [
+    'name',
+    'title',
+    'authorName',
+    'label',
+    'heading',
+    'subject',
+    'fullName',
+    'username',
+    'email',
+    'slug',
+  ];
+  for (const field of candidates) {
+    if (r[field] !== undefined && r[field] !== null && String(r[field]).trim() !== '') {
+      return String(r[field]).trim();
+    }
+  }
+  if (r.firstname || r.lastname) {
+    const fn = [r.firstname, r.lastname].filter(Boolean).join(' ').trim();
+    if (fn) return fn;
+  }
+  const systemKeys = new Set([
+    'id',
+    'documentId',
+    'createdAt',
+    'updatedAt',
+    'publishedAt',
+    'locale',
+    'createdBy',
+    'updatedBy',
+    '__component',
+  ]);
+  for (const [k, v] of Object.entries(r)) {
+    if (!systemKeys.has(k) && typeof v === 'string' && v.trim() !== '') {
+      return v.trim();
+    }
+  }
+  return r.documentId || (r.id !== undefined && r.id !== null ? `Entry #${r.id}` : '');
+}
+
 export function formatRelationState(currentRel: any, isMulti: boolean): { oldDocIds: string[]; oldDisplay: string } {
   if (isMulti && Array.isArray(currentRel)) {
     const oldDocIds = currentRel.map((r: any) => r?.documentId).filter(Boolean);
     const oldDisplay =
-      currentRel.map((r: any) => r?.name || r?.title || r?.email || r?.username || r?.documentId).filter(Boolean).join(', ') ||
+      currentRel.map((r: any) => resolveRelationDisplayLabel(r)).filter(Boolean).join(', ') ||
       '(unlinked / none)';
     return { oldDocIds, oldDisplay };
   }
   if (currentRel && typeof currentRel === 'object') {
     const oldDocIds = currentRel.documentId ? [currentRel.documentId] : [];
-    const oldDisplay =
-      currentRel.name || currentRel.title || currentRel.email || currentRel.username || currentRel.documentId || '(unlinked / none)';
+    const oldDisplay = resolveRelationDisplayLabel(currentRel) || '(unlinked / none)';
     return { oldDocIds, oldDisplay };
+  }
+  if (typeof currentRel === 'string' && currentRel.trim()) {
+    const docId = currentRel.trim();
+    return { oldDocIds: [docId], oldDisplay: resolveRelationDisplayLabel(docId) };
   }
   return { oldDocIds: [], oldDisplay: '(unlinked / none)' };
 }
