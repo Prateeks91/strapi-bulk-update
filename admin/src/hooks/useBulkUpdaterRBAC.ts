@@ -9,6 +9,10 @@ export interface BulkUpdaterRBACPermissions {
   canWorkspaceView: boolean;
   canWorkspaceExecute: boolean;
   canWorkspacePublish: boolean;
+  canWorkspaceSubmitForChecker: boolean;
+  canWorkspaceForceRunNow: boolean;
+  canWorkspaceQueueForOffPeak: boolean;
+  canWorkspaceProceedToExecute: boolean;
   canCsvExport: boolean;
   canCsvImport: boolean;
   canAuditView: boolean;
@@ -67,6 +71,10 @@ export function useBulkUpdaterRBAC(): BulkUpdaterRBACPermissions {
         canWorkspaceView: true,
         canWorkspaceExecute: true,
         canWorkspacePublish: true,
+        canWorkspaceSubmitForChecker: true,
+        canWorkspaceForceRunNow: true,
+        canWorkspaceQueueForOffPeak: true,
+        canWorkspaceProceedToExecute: true,
         canCsvExport: true,
         canCsvImport: true,
         canAuditView: true,
@@ -91,6 +99,10 @@ export function useBulkUpdaterRBAC(): BulkUpdaterRBACPermissions {
         canWorkspaceView: false,
         canWorkspaceExecute: false,
         canWorkspacePublish: false,
+        canWorkspaceSubmitForChecker: false,
+        canWorkspaceForceRunNow: false,
+        canWorkspaceQueueForOffPeak: false,
+        canWorkspaceProceedToExecute: false,
         canCsvExport: false,
         canCsvImport: false,
         canAuditView: false,
@@ -127,6 +139,10 @@ export function useBulkUpdaterRBAC(): BulkUpdaterRBACPermissions {
         canWorkspaceView: true,
         canWorkspaceExecute: true,
         canWorkspacePublish: true,
+        canWorkspaceSubmitForChecker: true,
+        canWorkspaceForceRunNow: true,
+        canWorkspaceQueueForOffPeak: true,
+        canWorkspaceProceedToExecute: true,
         canCsvExport: true,
         canCsvImport: true,
         canAuditView: true,
@@ -149,6 +165,10 @@ export function useBulkUpdaterRBAC(): BulkUpdaterRBACPermissions {
     const canWorkspaceView = has(PERMISSIONS.workspaceView);
     const canWorkspaceExecute = has(PERMISSIONS.workspaceExecute);
     const canWorkspacePublish = has(PERMISSIONS.workspacePublish);
+    const canWorkspaceSubmitForChecker = has(PERMISSIONS.workspaceSubmitForChecker);
+    const canWorkspaceForceRunNow = has(PERMISSIONS.workspaceForceRunNow);
+    const canWorkspaceQueueForOffPeak = has(PERMISSIONS.workspaceQueueForOffPeak);
+    const canWorkspaceProceedToExecute = has(PERMISSIONS.workspaceProceedToExecute);
 
     const canCsvExport = has(PERMISSIONS.csvExport);
     const canCsvImport = has(PERMISSIONS.csvImport);
@@ -186,6 +206,10 @@ export function useBulkUpdaterRBAC(): BulkUpdaterRBACPermissions {
       canWorkspaceView,
       canWorkspaceExecute,
       canWorkspacePublish,
+      canWorkspaceSubmitForChecker,
+      canWorkspaceForceRunNow,
+      canWorkspaceQueueForOffPeak,
+      canWorkspaceProceedToExecute,
       canCsvExport,
       canCsvImport,
       canAuditView,

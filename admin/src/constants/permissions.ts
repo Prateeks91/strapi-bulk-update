@@ -9,6 +9,10 @@ export const PERMISSIONS = {
   workspaceView: `plugin::${PLUGIN_ID}.workspace.view`,
   workspaceExecute: `plugin::${PLUGIN_ID}.workspace.execute`,
   workspacePublish: `plugin::${PLUGIN_ID}.workspace.publish`,
+  workspaceSubmitForChecker: `plugin::${PLUGIN_ID}.workspace.submit-for-checker`,
+  workspaceForceRunNow: `plugin::${PLUGIN_ID}.workspace.force-run-now`,
+  workspaceQueueForOffPeak: `plugin::${PLUGIN_ID}.workspace.queue-for-off-peak`,
+  workspaceProceedToExecute: `plugin::${PLUGIN_ID}.workspace.proceed-to-execute`,
 
   // CSV Management
   csvExport: `plugin::${PLUGIN_ID}.csv.export`,

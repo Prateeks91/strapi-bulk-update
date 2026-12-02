@@ -1018,6 +1018,10 @@ const BulkUpdater: React.FC = () => {
   const { get, post } = useFetchClient();
     const { toggleNotification } = useNotification();
   const permissions = useBulkUpdaterRBAC();
+  const canAnyUpdateExecution =
+    permissions.canWorkspaceSubmitForChecker ||
+    permissions.canWorkspaceForceRunNow ||
+    permissions.canWorkspaceQueueForOffPeak;
 
   // Active view tab: 'editor' | 'audit' | 'rules' | 'csv' (synced with ?tab= query param)
   const getInitialTab = (): 'editor' | 'audit' | 'rules' | 'csv' => {
@@ -1075,6 +1079,7 @@ const BulkUpdater: React.FC = () => {
   // Execution Window & Maker-Checker State
   const [executionWindow, setExecutionWindow] = useState<ExecutionWindowInfo | null>(null);
   const [showConfirmModal, setShowConfirmModal] = useState<boolean>(false);
+  const [confirmModalSource, setConfirmModalSource] = useState<'direct' | 'preview'>('direct');
   const [pendingBatches, setPendingBatches] = useState<PendingBatch[]>([]);
   const [pendingBatchesLoading, setPendingBatchesLoading] = useState<boolean>(false);
   const [approvingBatchId, setApprovingBatchId] = useState<string | null>(null);
@@ -1966,46 +1971,52 @@ const BulkUpdater: React.FC = () => {
   const memoizedComboboxOptions = useMemo(() => {
     if (depthFilteredAttributes.length === 0) {
       return (
-        <ComboboxOption value="__none__" disabled textValue="No attributes available">
-          <Typography variant="pi" textColor="neutral600">
-            No attributes available for this collection type (Depth L{componentDepth})
-          </Typography>
-        </ComboboxOption>
+        <>
+          <ComboboxOption value="__none__" disabled textValue="No attributes available">
+            <Typography variant="pi" textColor="neutral600">
+              No attributes available for this collection type (Depth L{componentDepth})
+            </Typography>
+          </ComboboxOption>
+        </>
       );
     }
 
-    return depthFilteredAttributes.map((attr) => {
-      const rel = getEffectiveRelMeta(attr);
-      const depth = getAttrDepth(attr);
-      const friendlyLabel = formatAttributeHeaderLabel(attr);
-      const badgeText = rel ? `relation ${rel.targetDisplayName}` : depth > 0 ? `L${depth} component` : '';
-      const textValue = `${attr} ${friendlyLabel} ${badgeText}`.trim();
-      return (
-        <ComboboxOption key={attr} value={attr} textValue={textValue}>
-          <Flex justifyContent="space-between" alignItems="center" width="100%" gap={2}>
-            <Box>
-              <Typography variant="omega" fontWeight={attr === selectedAttribute ? 'bold' : 'regular'}>
-                {friendlyLabel !== attr ? friendlyLabel : attr}
-              </Typography>
-              {friendlyLabel !== attr && (
-                <Typography variant="pi" textColor="neutral500" display="block">
-                  {attr}
-                </Typography>
-              )}
-            </Box>
-            {rel ? (
-              <Badge backgroundColor="secondary100" textColor="secondary700" size="S">
-                relation ➔ {rel.targetDisplayName}
-              </Badge>
-            ) : depth > 0 ? (
-              <Badge backgroundColor={depth === 1 ? 'neutral150' : depth === 2 ? 'primary100' : 'secondary100'} textColor={depth === 1 ? 'neutral700' : depth === 2 ? 'primary700' : 'secondary700'} size="S">
-                L{depth} component
-              </Badge>
-            ) : null}
-          </Flex>
-        </ComboboxOption>
-      );
-    });
+    return (
+      <>
+        {depthFilteredAttributes.map((attr) => {
+          const rel = getEffectiveRelMeta(attr);
+          const depth = getAttrDepth(attr);
+          const friendlyLabel = formatAttributeHeaderLabel(attr);
+          const badgeText = rel ? `relation ${rel.targetDisplayName}` : depth > 0 ? `L${depth} component` : '';
+          const textValue = `${attr} ${friendlyLabel} ${badgeText}`.trim();
+          return (
+            <ComboboxOption key={attr} value={attr} textValue={textValue}>
+              <Flex justifyContent="space-between" alignItems="center" width="100%" gap={2}>
+                <Box>
+                  <Typography variant="omega" fontWeight={attr === selectedAttribute ? 'bold' : 'regular'}>
+                    {friendlyLabel !== attr ? friendlyLabel : attr}
+                  </Typography>
+                  {friendlyLabel !== attr && (
+                    <Typography variant="pi" textColor="neutral500" display="block">
+                      {attr}
+                    </Typography>
+                  )}
+                </Box>
+                {rel ? (
+                  <Badge backgroundColor="secondary100" textColor="secondary700" size="S">
+                    relation ➔ {rel.targetDisplayName}
+                  </Badge>
+                ) : depth > 0 ? (
+                  <Badge backgroundColor={depth === 1 ? 'neutral150' : depth === 2 ? 'primary100' : 'secondary100'} textColor={depth === 1 ? 'neutral700' : depth === 2 ? 'primary700' : 'secondary700'} size="S">
+                    L{depth} component
+                  </Badge>
+                ) : null}
+              </Flex>
+            </ComboboxOption>
+          );
+        })}
+      </>
+    );
   }, [depthFilteredAttributes, getEffectiveRelMeta, selectedAttribute, componentDepth, attributesMeta]);
 
   // Memoized Combobox options for Search Attribute (in Section 2)
@@ -2407,7 +2418,7 @@ const BulkUpdater: React.FC = () => {
   );
 
   // Open Confirmation Modal
-  const handleOpenConfirmModal = () => {
+  const handleOpenConfirmModal = (source: 'direct' | 'preview' = 'direct') => {
     if (!selectedAttribute) {
       toggleNotification({
         type: 'warning',
@@ -2444,6 +2455,7 @@ const BulkUpdater: React.FC = () => {
 
     setPublishStrategy('safe');
     setUnreviewedConsent(false);
+    setConfirmModalSource(source === 'preview' ? 'preview' : 'direct');
     setShowConfirmModal(true);
   };
 
@@ -2575,8 +2587,10 @@ const BulkUpdater: React.FC = () => {
       : attributeValue;
 
     try {
+      const isFromPreview = confirmModalSource === 'preview';
       setUpdating(true);
       setShowConfirmModal(false);
+      setConfirmModalSource('direct');
       setShowProcessingDashboard(true);
       setIsSubmittingBatch(true);
       setLastResults(null);
@@ -2618,6 +2632,7 @@ const BulkUpdater: React.FC = () => {
         publishStrategy,
         unreviewedConsent,
         unreviewedCount: selectedLifecycleStats.unreviewedCount,
+        ...(isFromPreview ? { initiatedFromPreview: true } : {}),
       };
 
       const res = await post('/bulk-updater/batch-update', payload);
@@ -4762,9 +4777,9 @@ const BulkUpdater: React.FC = () => {
                   startIcon={<Play />}
                   variant="default"
                   size="L"
-                  onClick={handleOpenConfirmModal}
+                  onClick={() => handleOpenConfirmModal('direct')}
                   loading={updating}
-                  disabled={!permissions.canWorkspaceExecute || (
+                  disabled={!(permissions.canWorkspaceExecute || canAnyUpdateExecution) || (
                     loading ||
                     !selectedAttribute ||
                     !selectedAttribute.trim() ||
@@ -4772,7 +4787,7 @@ const BulkUpdater: React.FC = () => {
                       ? gridSerialized.targets.length === 0 || gridSerialized.hasValidationErrors
                       : totalSelectedCount === 0)
                   )}
-                  title={!permissions.canWorkspaceExecute ? "You do not have permission to execute bulk updates (action: plugin::bulk-updater.workspace.execute)." : undefined}
+                  title={!(permissions.canWorkspaceExecute || canAnyUpdateExecution) ? "You do not have permission to execute bulk updates (action: plugin::bulk-updater.workspace.execute)." : undefined}
                 >
                   Update Selected ({gridEditMode ? gridSerialized.targets.length : totalSelectedCount})
                 </Button>
@@ -5527,7 +5542,10 @@ const BulkUpdater: React.FC = () => {
             boxSizing: 'border-box',
             overflowY: 'auto',
           }}
-          onClick={() => setShowConfirmModal(false)}
+          onClick={() => {
+            setShowConfirmModal(false);
+            setConfirmModalSource('direct');
+          }}
         >
           <Box
             background="neutral0"
@@ -5883,53 +5901,76 @@ const BulkUpdater: React.FC = () => {
                   </Typography>
                 )}
                 <Flex justifyContent="space-between" alignItems="center" gap={3} style={{ width: '100%' }}>
-                  <Button variant="tertiary" size="M" onClick={() => setShowConfirmModal(false)}>
+                  <Button
+                    variant="tertiary"
+                    size="M"
+                    onClick={() => {
+                      setShowConfirmModal(false);
+                      setConfirmModalSource('direct');
+                    }}
+                  >
                     Cancel
                   </Button>
                   <Flex gap={2} wrap="wrap" justifyContent="flex-end" alignItems="center">
-                    {/* Maker-Checker Button */}
-                    <Button
-                      variant={executionWindow?.isBusinessHours ? 'default' : 'secondary'}
-                      size="M"
-                      onClick={() => executeBatchWithMode('maker_checker')}
-                      loading={updating}
-                      disabled={updating || (publishOnApproval && updateModalLifecycleStats.unreviewedCount > 0 && publishStrategy === 'all' && !unreviewedConsent)}
-                    >
-                      Submit for Checker Approval
-                    </Button>
-
-                    {/* Scheduled Off-Peak Queue or Immediate Button */}
-                    {executionWindow?.isBusinessHours ? (
-                      <>
-                        <Button
-                          variant="secondary"
-                          size="M"
-                          onClick={() => executeBatchWithMode('queue_offpeak')}
-                          loading={updating}
-                          disabled={updating || (publishOnApproval && updateModalLifecycleStats.unreviewedCount > 0 && publishStrategy === 'all' && !unreviewedConsent)}
-                        >
-                          Queue for Off-Peak ({executionWindow?.offPeakStartTime || '18:00'})
-                        </Button>
-                        <Button
-                          variant="danger-light"
-                          size="S"
-                          onClick={() => executeBatchWithMode('immediate', true)}
-                          loading={updating}
-                          disabled={updating || (publishOnApproval && updateModalLifecycleStats.unreviewedCount > 0 && publishStrategy === 'all' && !unreviewedConsent)}
-                        >
-                          Force Run Now
-                        </Button>
-                      </>
+                    {!canAnyUpdateExecution ? (
+                      <Typography variant="pi" textColor="danger700" fontWeight="bold">
+                        You do not have permission to Submit for Checker, Queue for Off-Peak, or Force Run bulk updates.
+                      </Typography>
                     ) : (
-                      <Button
-                        variant="default"
-                        size="M"
-                        onClick={() => executeBatchWithMode('immediate')}
-                        loading={updating}
-                        disabled={updating || (publishOnApproval && updateModalLifecycleStats.unreviewedCount > 0 && publishStrategy === 'all' && !unreviewedConsent)}
-                      >
-                        Confirm &amp; Execute Now
-                      </Button>
+                      <>
+                        {/* Maker-Checker Button */}
+                        {permissions.canWorkspaceSubmitForChecker && (
+                          <Button
+                            variant={executionWindow?.isBusinessHours ? 'default' : 'secondary'}
+                            size="M"
+                            onClick={() => executeBatchWithMode('maker_checker')}
+                            loading={updating}
+                            disabled={updating || (publishOnApproval && updateModalLifecycleStats.unreviewedCount > 0 && publishStrategy === 'all' && !unreviewedConsent)}
+                          >
+                            Submit for Checker Approval
+                          </Button>
+                        )}
+
+                        {/* Scheduled Off-Peak Queue or Immediate Button */}
+                        {executionWindow?.isBusinessHours ? (
+                          <>
+                            {permissions.canWorkspaceQueueForOffPeak && (
+                              <Button
+                                variant="secondary"
+                                size="M"
+                                onClick={() => executeBatchWithMode('queue_offpeak')}
+                                loading={updating}
+                                disabled={updating || (publishOnApproval && updateModalLifecycleStats.unreviewedCount > 0 && publishStrategy === 'all' && !unreviewedConsent)}
+                              >
+                                Queue for Off-Peak ({executionWindow?.offPeakStartTime || '18:00'})
+                              </Button>
+                            )}
+                            {permissions.canWorkspaceForceRunNow && (
+                              <Button
+                                variant="danger-light"
+                                size="S"
+                                onClick={() => executeBatchWithMode('immediate', true)}
+                                loading={updating}
+                                disabled={updating || (publishOnApproval && updateModalLifecycleStats.unreviewedCount > 0 && publishStrategy === 'all' && !unreviewedConsent)}
+                              >
+                                Force Run Now
+                              </Button>
+                            )}
+                          </>
+                        ) : (
+                          permissions.canWorkspaceForceRunNow && (
+                            <Button
+                              variant="default"
+                              size="M"
+                              onClick={() => executeBatchWithMode('immediate')}
+                              loading={updating}
+                              disabled={updating || (publishOnApproval && updateModalLifecycleStats.unreviewedCount > 0 && publishStrategy === 'all' && !unreviewedConsent)}
+                            >
+                              Confirm &amp; Execute Now
+                            </Button>
+                          )
+                        )}
+                      </>
                     )}
                   </Flex>
                 </Flex>
@@ -6210,9 +6251,11 @@ const BulkUpdater: React.FC = () => {
       <BulkUpdatePreviewModal
         isOpen={showPreviewModal}
         onClose={() => setShowPreviewModal(false)}
+        canProceed={permissions.canWorkspaceProceedToExecute}
         onProceed={() => {
+          if (!permissions.canWorkspaceProceedToExecute) return;
           setShowPreviewModal(false);
-          handleOpenConfirmModal();
+          handleOpenConfirmModal('preview');
         }}
         loading={previewLoading}
         previewData={previewData}

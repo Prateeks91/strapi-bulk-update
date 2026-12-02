@@ -1,6 +1,80 @@
+import { PERMISSIONS } from '../constants/permissions';
+
 export interface HasPermissionsPolicyConfig {
   actions: string[];
   mode?: 'all' | 'any';
+  enforceBatchUpdateExecutionMode?: boolean;
+}
+
+export const BATCH_UPDATE_POLICY_CONFIG: HasPermissionsPolicyConfig = {
+  actions: [
+    PERMISSIONS.workspaceExecute,
+    PERMISSIONS.workspaceSubmitForChecker,
+    PERMISSIONS.workspaceForceRunNow,
+    PERMISSIONS.workspaceQueueForOffPeak,
+    PERMISSIONS.workspaceProceedToExecute,
+  ],
+  mode: 'any',
+  enforceBatchUpdateExecutionMode: true,
+};
+
+/**
+ * Resolves exact required permissions for a POST /bulk-updater/batch-update payload.
+ * Prevents mode spoofing or omitting executionMode to bypass granular permissions.
+ */
+export function resolveBatchUpdateRequiredPermissions(body: any): {
+  valid: boolean;
+  actions: string[];
+  reason?: string;
+} {
+  const rawMode = body?.executionMode;
+  const effectiveMode = rawMode === undefined ? 'immediate' : rawMode;
+
+  if (
+    typeof effectiveMode !== 'string' ||
+    !['maker_checker', 'queue_offpeak', 'immediate'].includes(effectiveMode)
+  ) {
+    return {
+      valid: false,
+      actions: [],
+      reason: `Unsupported or unauthorized execution mode "${String(rawMode)}".`,
+    };
+  }
+
+  const required: string[] = [];
+  if (effectiveMode === 'maker_checker') {
+    required.push(PERMISSIONS.workspaceSubmitForChecker);
+  } else if (effectiveMode === 'queue_offpeak') {
+    required.push(PERMISSIONS.workspaceQueueForOffPeak);
+  } else {
+    required.push(PERMISSIONS.workspaceForceRunNow);
+  }
+
+  const isPreviewInitiated =
+    body?.initiatedFromPreview === true ||
+    body?.initiatedFromPreview === 'true' ||
+    body?.source === 'preview' ||
+    body?.executionSource === 'preview';
+
+  if (isPreviewInitiated) {
+    required.push(PERMISSIONS.workspaceProceedToExecute);
+  }
+
+  return { valid: true, actions: required };
+}
+
+function setForbiddenResponse(ctx: any, message = 'You do not have permission to perform this action.') {
+  if (ctx) {
+    ctx.status = 403;
+    ctx.body = {
+      data: null,
+      error: {
+        status: 403,
+        name: 'ForbiddenError',
+        message,
+      },
+    };
+  }
 }
 
 /**
@@ -12,12 +86,14 @@ export interface HasPermissionsPolicyConfig {
  * - Super admin automatic bypass (Strapi 5 admin super admin)
  * - CASL Ability (userAbility.can)
  * - Permissions list fallback (for standalone / mock execution)
+ * - Payload-aware batch-update execution mode enforcement
  */
-export default (policyContext: any, config: any, { strapi }: { strapi?: any } = {}) => {
+export const hasPermissionsPolicy = (policyContext: any, config: any, { strapi }: { strapi?: any } = {}) => {
   const ctx = policyContext?.isSelect ? policyContext : (policyContext?.context || policyContext);
 
   let actions: string[] = [];
   let mode: 'all' | 'any' = 'all';
+  let enforceBatchMode = false;
 
   if (Array.isArray(config)) {
     actions = config;
@@ -26,13 +102,9 @@ export default (policyContext: any, config: any, { strapi }: { strapi?: any } = 
     if (config.mode === 'any') {
       mode = 'any';
     }
+    enforceBatchMode = Boolean(config.enforceBatchUpdateExecutionMode);
   } else if (typeof config === 'string') {
     actions = [config];
-  }
-
-  // If no action required, allow through
-  if (!actions || actions.length === 0) {
-    return true;
   }
 
   const user = ctx?.state?.user;
@@ -49,65 +121,66 @@ export default (policyContext: any, config: any, { strapi }: { strapi?: any } = 
     return true;
   }
 
-  // 2. CASL Ability check (standard Strapi 5 Admin auth)
-  if (userAbility && typeof userAbility.can === 'function') {
-    if (userAbility.can('manage', 'all') || userAbility.can('*')) {
+  // If payload-aware batch-update mode enforcement is enabled, resolve exact mode permissions
+  let batchModeActions: string[] | null = null;
+  if (enforceBatchMode) {
+    const resolved = resolveBatchUpdateRequiredPermissions(ctx?.request?.body);
+    if (!resolved.valid) {
+      setForbiddenResponse(ctx, resolved.reason || 'You do not have permission to perform this action.');
+      return false;
+    }
+    batchModeActions = resolved.actions;
+  }
+
+  // If no action required, allow through
+  if ((!actions || actions.length === 0) && (!batchModeActions || batchModeActions.length === 0)) {
+    return true;
+  }
+
+  const evaluateActions = (reqActions: string[], evalMode: 'all' | 'any'): boolean => {
+    if (!reqActions || reqActions.length === 0) return true;
+
+    // 2. CASL Ability check (standard Strapi 5 Admin auth)
+    if (userAbility && typeof userAbility.can === 'function') {
+      if (userAbility.can('manage', 'all') || userAbility.can('*')) {
+        return true;
+      }
+      return evalMode === 'any'
+        ? reqActions.some((act) => userAbility.can(act))
+        : reqActions.every((act) => userAbility.can(act));
+    }
+
+    // 3. Fallback permission check (for mock / service context)
+    const permissions: string[] = Array.isArray(ctx?.state?.permissions)
+      ? ctx.state.permissions
+      : Array.isArray(user?.permissions)
+      ? user.permissions.map((p: any) => (typeof p === 'string' ? p : p?.action)).filter(Boolean)
+      : [];
+
+    if (permissions.includes('*') || permissions.includes('admin::all')) {
       return true;
     }
 
-    const isAllowed =
-      mode === 'any'
-        ? actions.some((act) => userAbility.can(act))
-        : actions.every((act) => userAbility.can(act));
+    return evalMode === 'any'
+      ? reqActions.some((act) => permissions.includes(act))
+      : reqActions.every((act) => permissions.includes(act));
+  };
 
-    if (isAllowed) {
-      return true;
-    }
-
-    if (ctx) {
-      ctx.status = 403;
-      ctx.body = {
-        data: null,
-        error: {
-          status: 403,
-          name: 'ForbiddenError',
-          message: 'You do not have permission to perform this action.',
-        },
-      };
-    }
+  const baseAllowed = evaluateActions(actions, mode);
+  if (!baseAllowed) {
+    setForbiddenResponse(ctx);
     return false;
   }
 
-  // 3. Fallback permission check (for mock / service context)
-  const permissions: string[] = Array.isArray(ctx?.state?.permissions)
-    ? ctx.state.permissions
-    : Array.isArray(user?.permissions)
-    ? user.permissions.map((p: any) => (typeof p === 'string' ? p : p?.action)).filter(Boolean)
-    : [];
-
-  if (permissions.includes('*') || permissions.includes('admin::all')) {
-    return true;
+  if (batchModeActions && !evaluateActions(batchModeActions, 'all')) {
+    setForbiddenResponse(
+      ctx,
+      `You do not have permission to perform this batch update action (required: ${batchModeActions.join(', ')}).`
+    );
+    return false;
   }
 
-  const isAllowed =
-    mode === 'any'
-      ? actions.some((act) => permissions.includes(act))
-      : actions.every((act) => permissions.includes(act));
-
-  if (isAllowed) {
-    return true;
-  }
-
-  if (ctx) {
-    ctx.status = 403;
-    ctx.body = {
-      data: null,
-      error: {
-        status: 403,
-        name: 'ForbiddenError',
-        message: 'You do not have permission to perform this action.',
-      },
-    };
-  }
-  return false;
+  return true;
 };
+
+export default hasPermissionsPolicy;

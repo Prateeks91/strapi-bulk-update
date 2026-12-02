@@ -15,6 +15,7 @@ import {
   Loader,
 } from '@strapi/design-system';
 import { Check } from '@strapi/icons';
+import { useBulkUpdaterRBAC } from '../hooks/useBulkUpdaterRBAC';
 
 export interface PreviewDiffItem {
   uid: string;
@@ -45,6 +46,7 @@ interface BulkUpdatePreviewModalProps {
   isOpen: boolean;
   onClose: () => void;
   onProceed: () => void;
+  canProceed?: boolean;
   loading: boolean;
   previewData: {
     editMode?: 'common' | 'grid';
@@ -68,6 +70,7 @@ const BulkUpdatePreviewModal: React.FC<BulkUpdatePreviewModalProps> = ({
   isOpen,
   onClose,
   onProceed,
+  canProceed,
   loading,
   previewData,
   attribute,
@@ -78,6 +81,8 @@ const BulkUpdatePreviewModal: React.FC<BulkUpdatePreviewModalProps> = ({
 }) => {
   const [filterTab, setFilterTab] = useState<'all' | 'will_update' | 'unchanged' | 'will_skip' | 'will_error'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const { canWorkspaceProceedToExecute } = useBulkUpdaterRBAC();
+  const allowProceed = canProceed !== undefined ? canProceed : canWorkspaceProceedToExecute;
 
   const filteredDiffs = useMemo(() => {
     if (!previewData || !previewData.diffs) return [];
@@ -542,18 +547,20 @@ const BulkUpdatePreviewModal: React.FC<BulkUpdatePreviewModalProps> = ({
               Close Preview
             </Button>
 
-            <Button
-              variant="default"
-              size="M"
-              startIcon={<Check />}
-              onClick={() => {
-                onClose();
-                onProceed();
-              }}
-              disabled={loading || !previewData || previewData.summary.total === 0 || (isGridMode && previewData.summary.willUpdate === 0)}
-            >
-              Proceed to Execute ({previewData?.summary.willUpdate || 0} updates)
-            </Button>
+            {allowProceed && (
+              <Button
+                variant="default"
+                size="M"
+                startIcon={<Check />}
+                onClick={() => {
+                  onClose();
+                  onProceed();
+                }}
+                disabled={loading || !previewData || previewData.summary.total === 0 || (isGridMode && previewData.summary.willUpdate === 0)}
+              >
+                Proceed to Execute ({previewData?.summary.willUpdate || 0} updates)
+              </Button>
+            )}
           </Flex>
         </Box>
       </Box>
