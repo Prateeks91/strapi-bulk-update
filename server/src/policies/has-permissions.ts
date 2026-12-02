@@ -4,6 +4,7 @@ export interface HasPermissionsPolicyConfig {
   actions: string[];
   mode?: 'all' | 'any';
   enforceBatchUpdateExecutionMode?: boolean;
+  enforceCsvSubmitExecutionMode?: boolean;
 }
 
 export const BATCH_UPDATE_POLICY_CONFIG: HasPermissionsPolicyConfig = {
@@ -18,11 +19,34 @@ export const BATCH_UPDATE_POLICY_CONFIG: HasPermissionsPolicyConfig = {
   enforceBatchUpdateExecutionMode: true,
 };
 
-/**
- * Resolves exact required permissions for a POST /bulk-updater/batch-update payload.
- * Prevents mode spoofing or omitting executionMode to bypass granular permissions.
- */
-export function resolveBatchUpdateRequiredPermissions(body: any): {
+export const CSV_SUBMIT_BATCH_POLICY_CONFIG: HasPermissionsPolicyConfig = {
+  actions: [
+    PERMISSIONS.csvImport,
+    PERMISSIONS.csvSubmitForChecker,
+    PERMISSIONS.csvForceRunNow,
+    PERMISSIONS.csvQueueForOffPeak,
+  ],
+  mode: 'any',
+  enforceCsvSubmitExecutionMode: true,
+};
+
+const WORKSPACE_MODE_PERMISSIONS: Record<'maker_checker' | 'queue_offpeak' | 'immediate', string> = {
+  maker_checker: PERMISSIONS.workspaceSubmitForChecker,
+  queue_offpeak: PERMISSIONS.workspaceQueueForOffPeak,
+  immediate: PERMISSIONS.workspaceForceRunNow,
+};
+
+const CSV_MODE_PERMISSIONS: Record<'maker_checker' | 'queue_offpeak' | 'immediate', string> = {
+  maker_checker: PERMISSIONS.csvSubmitForChecker,
+  queue_offpeak: PERMISSIONS.csvQueueForOffPeak,
+  immediate: PERMISSIONS.csvForceRunNow,
+};
+
+function resolveExecutionModeRequiredPermissions(
+  body: any,
+  modePermissionMap: Record<'maker_checker' | 'queue_offpeak' | 'immediate', string>,
+  checkPreviewOrigin: boolean
+): {
   valid: boolean;
   actions: string[];
   reason?: string;
@@ -41,26 +65,47 @@ export function resolveBatchUpdateRequiredPermissions(body: any): {
     };
   }
 
-  const required: string[] = [];
-  if (effectiveMode === 'maker_checker') {
-    required.push(PERMISSIONS.workspaceSubmitForChecker);
-  } else if (effectiveMode === 'queue_offpeak') {
-    required.push(PERMISSIONS.workspaceQueueForOffPeak);
-  } else {
-    required.push(PERMISSIONS.workspaceForceRunNow);
-  }
+  const required: string[] = [
+    modePermissionMap[effectiveMode as 'maker_checker' | 'queue_offpeak' | 'immediate'],
+  ];
 
-  const isPreviewInitiated =
-    body?.initiatedFromPreview === true ||
-    body?.initiatedFromPreview === 'true' ||
-    body?.source === 'preview' ||
-    body?.executionSource === 'preview';
+  if (checkPreviewOrigin) {
+    const isPreviewInitiated =
+      body?.initiatedFromPreview === true ||
+      body?.initiatedFromPreview === 'true' ||
+      body?.source === 'preview' ||
+      body?.executionSource === 'preview';
 
-  if (isPreviewInitiated) {
-    required.push(PERMISSIONS.workspaceProceedToExecute);
+    if (isPreviewInitiated) {
+      required.push(PERMISSIONS.workspaceProceedToExecute);
+    }
   }
 
   return { valid: true, actions: required };
+}
+
+/**
+ * Resolves exact required permissions for a POST /bulk-updater/batch-update payload.
+ * Prevents mode spoofing or omitting executionMode to bypass granular permissions.
+ */
+export function resolveBatchUpdateRequiredPermissions(body: any): {
+  valid: boolean;
+  actions: string[];
+  reason?: string;
+} {
+  return resolveExecutionModeRequiredPermissions(body, WORKSPACE_MODE_PERMISSIONS, true);
+}
+
+/**
+ * Resolves exact required permissions for a POST /bulk-updater/csv/submit-batch payload.
+ * Prevents mode spoofing or omitting executionMode to bypass granular CSV permissions.
+ */
+export function resolveCsvSubmitRequiredPermissions(body: any): {
+  valid: boolean;
+  actions: string[];
+  reason?: string;
+} {
+  return resolveExecutionModeRequiredPermissions(body, CSV_MODE_PERMISSIONS, false);
 }
 
 function setForbiddenResponse(ctx: any, message = 'You do not have permission to perform this action.') {
@@ -94,6 +139,7 @@ export const hasPermissionsPolicy = (policyContext: any, config: any, { strapi }
   let actions: string[] = [];
   let mode: 'all' | 'any' = 'all';
   let enforceBatchMode = false;
+  let enforceCsvMode = false;
 
   if (Array.isArray(config)) {
     actions = config;
@@ -103,6 +149,7 @@ export const hasPermissionsPolicy = (policyContext: any, config: any, { strapi }
       mode = 'any';
     }
     enforceBatchMode = Boolean(config.enforceBatchUpdateExecutionMode);
+    enforceCsvMode = Boolean(config.enforceCsvSubmitExecutionMode);
   } else if (typeof config === 'string') {
     actions = [config];
   }
@@ -121,10 +168,12 @@ export const hasPermissionsPolicy = (policyContext: any, config: any, { strapi }
     return true;
   }
 
-  // If payload-aware batch-update mode enforcement is enabled, resolve exact mode permissions
+  // If payload-aware batch-update or csv submit mode enforcement is enabled, resolve exact mode permissions
   let batchModeActions: string[] | null = null;
-  if (enforceBatchMode) {
-    const resolved = resolveBatchUpdateRequiredPermissions(ctx?.request?.body);
+  if (enforceBatchMode || enforceCsvMode) {
+    const resolved = enforceCsvMode
+      ? resolveCsvSubmitRequiredPermissions(ctx?.request?.body)
+      : resolveBatchUpdateRequiredPermissions(ctx?.request?.body);
     if (!resolved.valid) {
       setForbiddenResponse(ctx, resolved.reason || 'You do not have permission to perform this action.');
       return false;

@@ -17,6 +17,10 @@ export const PERMISSIONS = {
   // CSV Management
   csvExport: `plugin::${PLUGIN_ID}.csv.export`,
   csvImport: `plugin::${PLUGIN_ID}.csv.import`,
+  csvSubmitForChecker: `plugin::${PLUGIN_ID}.csv.submit-for-checker`,
+  csvForceRunNow: `plugin::${PLUGIN_ID}.csv.force-run-now`,
+  csvQueueForOffPeak: `plugin::${PLUGIN_ID}.csv.queue-for-off-peak`,
+  csvPreFlightDryRun: `plugin::${PLUGIN_ID}.csv.pre-flight-dry-run`,
 
   // Audit Trail
   auditView: `plugin::${PLUGIN_ID}.audit.view`,
@@ -51,6 +55,10 @@ export const MAIN_MENU_PERMISSIONS = [
   { action: PERMISSIONS.validationView, subject: null },
   { action: PERMISSIONS.csvExport, subject: null },
   { action: PERMISSIONS.csvImport, subject: null },
+  { action: PERMISSIONS.csvSubmitForChecker, subject: null },
+  { action: PERMISSIONS.csvForceRunNow, subject: null },
+  { action: PERMISSIONS.csvQueueForOffPeak, subject: null },
+  { action: PERMISSIONS.csvPreFlightDryRun, subject: null },
 ];
 
 export const SETTINGS_MENU_PERMISSIONS = [

@@ -10,7 +10,7 @@ import auditService from './services/audit';
 import validationRulesService, { extractHeadingsFromRichText, matchesPath, cleanKey, validateEntityQuotas, deepMergeEntities } from './services/validation-rules';
 import csvService from './services/csv';
 import contentHistoryService, { recordContentHistoryVersion } from './services/content-history';
-import { installUndiciCrashGuard } from './services/error-utils';
+import { installUndiciCrashGuard, isRollbackContext } from './services/error-utils';
 import { BULK_UPDATER_PERMISSION_ACTIONS, PERMISSIONS } from './constants/permissions';
 
 export * from './services/csv/index';
@@ -129,6 +129,9 @@ export default {
 
     // Register Document Service middleware to enforce validation & cross-component quotas on the backend
     strapi.documents.use(async (context: any, next: any) => {
+      if (isRollbackContext()) {
+        return await next();
+      }
       if (typeof context.uid === 'string' && context.uid.startsWith('plugin::bulk-updater.')) {
         return await next();
       }

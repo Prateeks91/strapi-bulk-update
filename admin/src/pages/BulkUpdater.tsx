@@ -1022,6 +1022,13 @@ const BulkUpdater: React.FC = () => {
     permissions.canWorkspaceSubmitForChecker ||
     permissions.canWorkspaceForceRunNow ||
     permissions.canWorkspaceQueueForOffPeak;
+  const canAnyCsvAccess =
+    permissions.canCsvExport ||
+    permissions.canCsvImport ||
+    permissions.canCsvSubmitForChecker ||
+    permissions.canCsvForceRunNow ||
+    permissions.canCsvQueueForOffPeak ||
+    permissions.canCsvPreFlightDryRun;
 
   // Active view tab: 'editor' | 'audit' | 'rules' | 'csv' (synced with ?tab= query param)
   const getInitialTab = (): 'editor' | 'audit' | 'rules' | 'csv' => {
@@ -1032,7 +1039,7 @@ const BulkUpdater: React.FC = () => {
     } catch {}
     if (!permissions.isLoading) {
       if (permissions.canWorkspaceView) return 'editor';
-      if (permissions.canCsvExport || permissions.canCsvImport) return 'csv';
+      if (canAnyCsvAccess) return 'csv';
       if (permissions.canAuditView || permissions.canApprovalView) return 'audit';
       if (permissions.canValidationView) return 'rules';
     }
@@ -1058,13 +1065,13 @@ const BulkUpdater: React.FC = () => {
       if (tab === 'editor') return permissions.canWorkspaceView;
       if (tab === 'audit') return permissions.canAuditView || permissions.canApprovalView;
       if (tab === 'rules') return permissions.canValidationView;
-      if (tab === 'csv') return permissions.canCsvExport || permissions.canCsvImport;
+      if (tab === 'csv') return canAnyCsvAccess;
       return false;
     };
 
     if (!isTabAllowed(activeTab)) {
       if (permissions.canWorkspaceView) setActiveTab('editor');
-      else if (permissions.canCsvExport || permissions.canCsvImport) setActiveTab('csv');
+      else if (canAnyCsvAccess) setActiveTab('csv');
       else if (permissions.canAuditView || permissions.canApprovalView) setActiveTab('audit');
       else if (permissions.canValidationView) setActiveTab('rules');
     }
@@ -1614,7 +1621,7 @@ const BulkUpdater: React.FC = () => {
   useEffect(() => {
     if (permissions.isLoading) return;
 
-    if (permissions.canWorkspaceView || permissions.canCsvExport || permissions.canCsvImport || permissions.canValidationView) {
+    if (permissions.canWorkspaceView || canAnyCsvAccess || permissions.canValidationView) {
       fetchModels();
     }
     if (permissions.canAuditView) {
@@ -1629,8 +1636,7 @@ const BulkUpdater: React.FC = () => {
   }, [
     permissions.isLoading,
     permissions.canWorkspaceView,
-    permissions.canCsvExport,
-    permissions.canCsvImport,
+    canAnyCsvAccess,
     permissions.canValidationView,
     permissions.canAuditView,
     permissions.canApprovalView,
@@ -3342,7 +3348,7 @@ const BulkUpdater: React.FC = () => {
             Validation &amp; Quota Rules
           </Button>
           )}
-          {(permissions.canCsvExport || permissions.canCsvImport) && (
+          {canAnyCsvAccess && (
           <Button
             variant={activeTab === 'csv' ? 'default' : 'tertiary'}
             onClick={() => setActiveTab('csv')}
@@ -3371,7 +3377,7 @@ const BulkUpdater: React.FC = () => {
       
 
       {/* Empty State Banner if user lacks permissions for all tabs */}
-      {!permissions.canWorkspaceView && !permissions.canAuditView && !permissions.canApprovalView && !permissions.canValidationView && !permissions.canCsvExport && !permissions.canCsvImport && (
+      {!permissions.canWorkspaceView && !permissions.canAuditView && !permissions.canApprovalView && !permissions.canValidationView && !canAnyCsvAccess && (
         <Box padding={8} background="neutral0" shadow="filterShadow" hasRadius marginTop={4}>
           <Alert variant="warning" title="Access Denied">
             You do not have permission to view any modules in Bulk Attribute Updater. Please contact your administrator to grant the required permissions in Settings &rarr; Roles.

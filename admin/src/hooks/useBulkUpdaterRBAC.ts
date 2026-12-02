@@ -15,6 +15,10 @@ export interface BulkUpdaterRBACPermissions {
   canWorkspaceProceedToExecute: boolean;
   canCsvExport: boolean;
   canCsvImport: boolean;
+  canCsvSubmitForChecker: boolean;
+  canCsvForceRunNow: boolean;
+  canCsvQueueForOffPeak: boolean;
+  canCsvPreFlightDryRun: boolean;
   canAuditView: boolean;
   canAuditDetails: boolean;
   canAuditRollback: boolean;
@@ -77,6 +81,10 @@ export function useBulkUpdaterRBAC(): BulkUpdaterRBACPermissions {
         canWorkspaceProceedToExecute: true,
         canCsvExport: true,
         canCsvImport: true,
+        canCsvSubmitForChecker: true,
+        canCsvForceRunNow: true,
+        canCsvQueueForOffPeak: true,
+        canCsvPreFlightDryRun: true,
         canAuditView: true,
         canAuditDetails: true,
         canAuditRollback: true,
@@ -105,6 +113,10 @@ export function useBulkUpdaterRBAC(): BulkUpdaterRBACPermissions {
         canWorkspaceProceedToExecute: false,
         canCsvExport: false,
         canCsvImport: false,
+        canCsvSubmitForChecker: false,
+        canCsvForceRunNow: false,
+        canCsvQueueForOffPeak: false,
+        canCsvPreFlightDryRun: false,
         canAuditView: false,
         canAuditDetails: false,
         canAuditRollback: false,
@@ -145,6 +157,10 @@ export function useBulkUpdaterRBAC(): BulkUpdaterRBACPermissions {
         canWorkspaceProceedToExecute: true,
         canCsvExport: true,
         canCsvImport: true,
+        canCsvSubmitForChecker: true,
+        canCsvForceRunNow: true,
+        canCsvQueueForOffPeak: true,
+        canCsvPreFlightDryRun: true,
         canAuditView: true,
         canAuditDetails: true,
         canAuditRollback: true,
@@ -172,6 +188,10 @@ export function useBulkUpdaterRBAC(): BulkUpdaterRBACPermissions {
 
     const canCsvExport = has(PERMISSIONS.csvExport);
     const canCsvImport = has(PERMISSIONS.csvImport);
+    const canCsvSubmitForChecker = has(PERMISSIONS.csvSubmitForChecker);
+    const canCsvForceRunNow = has(PERMISSIONS.csvForceRunNow);
+    const canCsvQueueForOffPeak = has(PERMISSIONS.csvQueueForOffPeak);
+    const canCsvPreFlightDryRun = has(PERMISSIONS.csvPreFlightDryRun);
 
     const canAuditView = has(PERMISSIONS.auditView);
     const canAuditDetails = has(PERMISSIONS.auditDetails);
@@ -194,6 +214,10 @@ export function useBulkUpdaterRBAC(): BulkUpdaterRBACPermissions {
       canWorkspaceView ||
       canCsvExport ||
       canCsvImport ||
+      canCsvSubmitForChecker ||
+      canCsvForceRunNow ||
+      canCsvQueueForOffPeak ||
+      canCsvPreFlightDryRun ||
       canAuditView ||
       canApprovalView ||
       canValidationView ||
@@ -212,6 +236,10 @@ export function useBulkUpdaterRBAC(): BulkUpdaterRBACPermissions {
       canWorkspaceProceedToExecute,
       canCsvExport,
       canCsvImport,
+      canCsvSubmitForChecker,
+      canCsvForceRunNow,
+      canCsvQueueForOffPeak,
+      canCsvPreFlightDryRun,
       canAuditView,
       canAuditDetails,
       canAuditRollback,
