@@ -1,4 +1,5 @@
 import { PERMISSIONS } from '../constants/permissions';
+import { BATCH_UPDATE_POLICY_CONFIG } from '../policies/has-permissions';
 
 function requirePermissions(actions: string | string[], mode: 'all' | 'any' = 'all') {
   return [
@@ -70,7 +71,12 @@ export default {
         path: '/batch-update',
         handler: 'bulkUpdater.batchUpdate',
         config: {
-          policies: requirePermissions(PERMISSIONS.workspaceExecute),
+          policies: [
+            {
+              name: 'plugin::bulk-updater.hasPermissions',
+              config: BATCH_UPDATE_POLICY_CONFIG,
+            },
+          ],
         },
       },
       {

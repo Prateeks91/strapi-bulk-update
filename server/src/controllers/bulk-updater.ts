@@ -1,5 +1,6 @@
 import type { Core } from '@strapi/strapi';
 import { formatErrorWithCause, isFetchFailedError } from '../services/error-utils';
+import { BATCH_UPDATE_POLICY_CONFIG, hasPermissionsPolicy } from '../policies/has-permissions';
 
 export default ({ strapi }: { strapi: Core.Strapi }) => ({
   async getModels(ctx: any) {
@@ -81,6 +82,15 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
     try {
       const service = strapi.plugin('bulk-updater').service('bulkUpdater');
       const currentUser = ctx.state.user;
+      const hasAuthContext = Boolean(
+        ctx?.state?.userAbility ||
+        Array.isArray(ctx?.state?.permissions) ||
+        Array.isArray(ctx?.state?.user?.permissions) ||
+        ctx?.state?.user?.isSuperAdmin !== undefined
+      );
+      if (hasAuthContext && !hasPermissionsPolicy(ctx, BATCH_UPDATE_POLICY_CONFIG, { strapi })) {
+        return;
+      }
       const result = await service.batchUpdate(ctx.request.body || {}, currentUser);
       ctx.body = result;
     } catch (err: any) {
