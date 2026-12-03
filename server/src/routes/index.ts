@@ -1,5 +1,17 @@
 import { PERMISSIONS } from '../constants/permissions';
-import { BATCH_UPDATE_POLICY_CONFIG } from '../policies/has-permissions';
+import {
+  BATCH_UPDATE_POLICY_CONFIG,
+  CSV_SUBMIT_BATCH_POLICY_CONFIG,
+} from '../policies/has-permissions';
+
+const CSV_READ_PERMISSIONS = [
+  PERMISSIONS.csvExport,
+  PERMISSIONS.csvImport,
+  PERMISSIONS.csvSubmitForChecker,
+  PERMISSIONS.csvForceRunNow,
+  PERMISSIONS.csvQueueForOffPeak,
+  PERMISSIONS.csvPreFlightDryRun,
+];
 
 function requirePermissions(actions: string | string[], mode: 'all' | 'any' = 'all') {
   return [
@@ -25,8 +37,7 @@ export default {
           policies: requirePermissions(
             [
               PERMISSIONS.workspaceView,
-              PERMISSIONS.csvExport,
-              PERMISSIONS.csvImport,
+              ...CSV_READ_PERMISSIONS,
               PERMISSIONS.validationView,
             ],
             'any'
@@ -39,7 +50,7 @@ export default {
         handler: 'bulkUpdater.getCollectionEntries',
         config: {
           policies: requirePermissions(
-            [PERMISSIONS.workspaceView, PERMISSIONS.csvExport, PERMISSIONS.csvImport],
+            [PERMISSIONS.workspaceView, ...CSV_READ_PERMISSIONS],
             'any'
           ),
         },
@@ -50,7 +61,7 @@ export default {
         handler: 'bulkUpdater.getRelationOptions',
         config: {
           policies: requirePermissions(
-            [PERMISSIONS.workspaceView, PERMISSIONS.csvExport, PERMISSIONS.csvImport],
+            [PERMISSIONS.workspaceView, ...CSV_READ_PERMISSIONS],
             'any'
           ),
         },
@@ -61,7 +72,7 @@ export default {
         handler: 'bulkUpdater.getMediaOptions',
         config: {
           policies: requirePermissions(
-            [PERMISSIONS.workspaceView, PERMISSIONS.csvExport, PERMISSIONS.csvImport],
+            [PERMISSIONS.workspaceView, ...CSV_READ_PERMISSIONS],
             'any'
           ),
         },
@@ -148,6 +159,9 @@ export default {
               PERMISSIONS.workspaceView,
               PERMISSIONS.workspaceExecute,
               PERMISSIONS.csvImport,
+              PERMISSIONS.csvSubmitForChecker,
+              PERMISSIONS.csvForceRunNow,
+              PERMISSIONS.csvQueueForOffPeak,
               PERMISSIONS.auditView,
               PERMISSIONS.approvalView,
             ],
@@ -240,7 +254,7 @@ export default {
         path: '/csv/template/:uid',
         handler: 'csv.getTemplate',
         config: {
-          policies: requirePermissions([PERMISSIONS.csvExport, PERMISSIONS.csvImport], 'any'),
+          policies: requirePermissions(CSV_READ_PERMISSIONS, 'any'),
         },
       },
       {
@@ -280,7 +294,7 @@ export default {
         path: '/csv/import',
         handler: 'csv.importCsv',
         config: {
-          policies: requirePermissions(PERMISSIONS.csvImport),
+          policies: requirePermissions(PERMISSIONS.csvForceRunNow),
         },
       },
       {
@@ -288,7 +302,7 @@ export default {
         path: '/csv/import-chunk',
         handler: 'csv.importChunk',
         config: {
-          policies: requirePermissions(PERMISSIONS.csvImport),
+          policies: requirePermissions(PERMISSIONS.csvForceRunNow),
         },
       },
       {
@@ -296,7 +310,7 @@ export default {
         path: '/csv/validate-preflight',
         handler: 'csv.validatePreflight',
         config: {
-          policies: requirePermissions(PERMISSIONS.csvImport),
+          policies: requirePermissions(PERMISSIONS.csvPreFlightDryRun),
         },
       },
       {
@@ -304,7 +318,12 @@ export default {
         path: '/csv/submit-batch',
         handler: 'csv.submitBatch',
         config: {
-          policies: requirePermissions(PERMISSIONS.csvImport),
+          policies: [
+            {
+              name: 'plugin::bulk-updater.hasPermissions',
+              config: CSV_SUBMIT_BATCH_POLICY_CONFIG,
+            },
+          ],
         },
       },
     ],

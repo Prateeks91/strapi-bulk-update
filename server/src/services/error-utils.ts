@@ -3,7 +3,24 @@
  * and server-stability helpers for Bulk Updater Workspace and CSV Import/Export Override.
  */
 
+const { AsyncLocalStorage } = require('async_hooks');
 const CRASH_GUARD_SYMBOL = Symbol.for('strapi-plugin-bulk-updater.undiciCrashGuardInstalled');
+const rollbackContextStorage = new AsyncLocalStorage<boolean>();
+
+/**
+ * Runs an audit rollback operation inside an async-local rollback context so
+ * forward-edit validation middleware does not block restoring prior entry state.
+ */
+export function runInRollbackContext<T>(fn: () => Promise<T>): Promise<T> {
+  return rollbackContextStorage.run(true, fn);
+}
+
+/**
+ * Returns true when the current async execution chain is performing an audit rollback.
+ */
+export function isRollbackContext(): boolean {
+  return rollbackContextStorage.getStore() === true;
+}
 
 let activeBulkOperations = 0;
 

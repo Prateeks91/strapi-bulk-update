@@ -17,6 +17,10 @@ export const PERMISSIONS = {
   // CSV Management
   csvExport: `plugin::${PLUGIN_ID}.csv.export`,
   csvImport: `plugin::${PLUGIN_ID}.csv.import`,
+  csvSubmitForChecker: `plugin::${PLUGIN_ID}.csv.submit-for-checker`,
+  csvForceRunNow: `plugin::${PLUGIN_ID}.csv.force-run-now`,
+  csvQueueForOffPeak: `plugin::${PLUGIN_ID}.csv.queue-for-off-peak`,
+  csvPreFlightDryRun: `plugin::${PLUGIN_ID}.csv.pre-flight-dry-run`,
 
   // Audit Trail
   auditView: `plugin::${PLUGIN_ID}.audit.view`,
@@ -113,6 +117,34 @@ export const BULK_UPDATER_PERMISSION_ACTIONS: BulkUpdaterPermissionAction[] = [
     section: 'plugins',
     displayName: 'Import CSV & Validate Preflight',
     uid: 'csv.import',
+    pluginName: PLUGIN_ID,
+    subCategory: 'CSV Management',
+  },
+  {
+    section: 'plugins',
+    displayName: 'CSV Submit For Checker',
+    uid: 'csv.submit-for-checker',
+    pluginName: PLUGIN_ID,
+    subCategory: 'CSV Management',
+  },
+  {
+    section: 'plugins',
+    displayName: 'CSV Force Run Now',
+    uid: 'csv.force-run-now',
+    pluginName: PLUGIN_ID,
+    subCategory: 'CSV Management',
+  },
+  {
+    section: 'plugins',
+    displayName: 'CSV Queue For Off-Peak',
+    uid: 'csv.queue-for-off-peak',
+    pluginName: PLUGIN_ID,
+    subCategory: 'CSV Management',
+  },
+  {
+    section: 'plugins',
+    displayName: 'CSV Run Pre-Flight Dry Run',
+    uid: 'csv.pre-flight-dry-run',
     pluginName: PLUGIN_ID,
     subCategory: 'CSV Management',
   },

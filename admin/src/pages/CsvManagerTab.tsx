@@ -71,6 +71,15 @@ export default function CsvManagerTab() {
   const { get, post } = useFetchClient();
   const { toggleNotification } = useNotification();
   const permissions = useBulkUpdaterRBAC();
+  const canAnyCsvImportExecution =
+    permissions.canCsvSubmitForChecker ||
+    permissions.canCsvForceRunNow ||
+    permissions.canCsvQueueForOffPeak;
+  const canAnyCsvImportSection =
+    permissions.canCsvImport ||
+    canAnyCsvImportExecution ||
+    permissions.canCsvPreFlightDryRun;
+  const canAnyCsvAccess = permissions.canCsvExport || canAnyCsvImportSection;
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const countAbortControllerRef = useRef<AbortController | null>(null);
@@ -250,10 +259,10 @@ export default function CsvManagerTab() {
 
   useEffect(() => {
     if (permissions.isLoading) return;
-    if (permissions.canCsvExport || permissions.canCsvImport) {
+    if (canAnyCsvAccess) {
       fetchInitialData();
     }
-  }, [permissions.isLoading, permissions.canCsvExport, permissions.canCsvImport]);
+  }, [permissions.isLoading, canAnyCsvAccess]);
 
   const fetchInitialData = async () => {
     try {
@@ -677,7 +686,7 @@ export default function CsvManagerTab() {
 
   // Chunked batch import engine (batches of 100 rows prevent HTTP 413 "Request entity too large")
   const handleExecuteImport = async () => {
-    if (!selectedUid || allParsedRecords.length === 0) return;
+    if (!permissions.canCsvForceRunNow || !selectedUid || allParsedRecords.length === 0) return;
 
     const runUid = selectedUid;
     const runHeaders = originalHeaders;
@@ -935,7 +944,7 @@ export default function CsvManagerTab() {
 
   // Pre-Flight Dry-Run: Non-destructive validation check before import execution
   const handleRunPreflight = async () => {
-    if (!selectedUid || allParsedRecords.length === 0) return;
+    if (!permissions.canCsvPreFlightDryRun || !selectedUid || allParsedRecords.length === 0) return;
     try {
       setPreflightLoading(true);
       let currentEntries = collectionEntries;
@@ -985,6 +994,9 @@ export default function CsvManagerTab() {
     forceImmediate = false
   ) => {
     if (!selectedUid || allParsedRecords.length === 0) return;
+    if (executionMode === 'maker_checker' && !permissions.canCsvSubmitForChecker) return;
+    if (executionMode === 'queue_offpeak' && !permissions.canCsvQueueForOffPeak) return;
+    if (executionMode === 'immediate' && !permissions.canCsvForceRunNow) return;
 
     if (executionMode === 'immediate') {
       setShowConfirmModal(false);
@@ -1087,7 +1099,7 @@ export default function CsvManagerTab() {
               variant="tertiary"
               startIcon={<Download />}
               onClick={handleDownloadTemplate}
-              disabled={!selectedUid || downloadingTemplate || (!permissions.canCsvExport && !permissions.canCsvImport)}
+              disabled={!selectedUid || downloadingTemplate || !canAnyCsvAccess}
               loading={downloadingTemplate}
             >
               Download Sample CSV Template
@@ -1609,7 +1621,7 @@ export default function CsvManagerTab() {
         </Box>
 
         {/* Section 2: Import & Override Hub */}
-        {permissions.canCsvImport && (
+        {canAnyCsvImportSection && (
         <Box padding={5} background="neutral100" hasRadius>
           <Typography variant="delta" tag="h3" fontWeight="bold" marginBottom={2}>
             2. Import &amp; Batch Override CSV
@@ -1946,35 +1958,41 @@ export default function CsvManagerTab() {
 
                 {/* Pre-Flight and Import Action CTAs */}
                 <Flex justifyContent="space-between" alignItems="center" marginTop={4} wrap="wrap" gap={3}>
-                  <Button
-                    variant="secondary"
-                    size="L"
-                    startIcon={<Eye />}
-                    onClick={handleRunPreflight}
-                    loading={preflightLoading}
-                    disabled={importing}
-                  >
-                    Run Pre-Flight Dry Run
-                  </Button>
+                  {permissions.canCsvPreFlightDryRun ? (
+                    <Button
+                      variant="secondary"
+                      size="L"
+                      startIcon={<Eye />}
+                      onClick={handleRunPreflight}
+                      loading={preflightLoading}
+                      disabled={importing}
+                    >
+                      Run Pre-Flight Dry Run
+                    </Button>
+                  ) : (
+                    <Box />
+                  )}
 
-                  <Button
-                    variant="default"
-                    size="L"
-                    startIcon={<Check />}
-                    onClick={() => {
-                      if (publishOnImport) {
-                        setPublishStrategy('all');
-                        setUnreviewedConsent(true);
-                      } else {
-                        setPublishStrategy('safe');
-                        setUnreviewedConsent(false);
-                      }
-                      setShowConfirmModal(true);
-                    }}
-                    loading={importing || submittingBatch}
-                  >
-                    Review &amp; Import ({totalRows.toLocaleString()} Records)...
-                  </Button>
+                  {(canAnyCsvImportExecution || permissions.canCsvImport) && (
+                    <Button
+                      variant="default"
+                      size="L"
+                      startIcon={<Check />}
+                      onClick={() => {
+                        if (publishOnImport) {
+                          setPublishStrategy('all');
+                          setUnreviewedConsent(true);
+                        } else {
+                          setPublishStrategy('safe');
+                          setUnreviewedConsent(false);
+                        }
+                        setShowConfirmModal(true);
+                      }}
+                      loading={importing || submittingBatch}
+                    >
+                      Review &amp; Import ({totalRows.toLocaleString()} Records)...
+                    </Button>
+                  )}
                 </Flex>
               </Box>
             );
@@ -2476,49 +2494,65 @@ export default function CsvManagerTab() {
                       Cancel
                     </Button>
                     <Flex gap={2} wrap="wrap" justifyContent="flex-end" alignItems="center">
-                      {/* Maker-Checker Button */}
-                      <Button
-                        variant={executionWindow?.isBusinessHours ? 'default' : 'secondary'}
-                        size="M"
-                        onClick={() => submitBatchWithMode('maker_checker')}
-                        loading={submittingBatch}
-                        disabled={isConsentRequired}
-                      >
-                        Submit for Checker Approval
-                      </Button>
-
-                      {/* Scheduled Off-Peak Queue or Immediate Button */}
-                      {executionWindow?.isBusinessHours ? (
-                        <>
-                          <Button
-                            variant="secondary"
-                            size="M"
-                            onClick={() => submitBatchWithMode('queue_offpeak')}
-                            loading={submittingBatch}
-                            disabled={isConsentRequired}
-                          >
-                            Queue for Off-Peak ({executionWindow?.offPeakStartTime || '18:00'})
-                          </Button>
-                          <Button
-                            variant="danger-light"
-                            size="S"
-                            onClick={() => submitBatchWithMode('immediate', true)}
-                            loading={importing}
-                            disabled={isConsentRequired}
-                          >
-                            Force Run Now
-                          </Button>
-                        </>
+                      {!canAnyCsvImportExecution ? (
+                        <Typography variant="pi" textColor="danger700" fontWeight="bold">
+                          You do not have permission to Submit for Checker, Queue for Off-Peak, or Force Run CSV imports.
+                        </Typography>
                       ) : (
-                        <Button
-                          variant="default"
-                          size="M"
-                          onClick={() => submitBatchWithMode('immediate')}
-                          loading={importing}
-                          disabled={isConsentRequired}
-                        >
-                          Confirm &amp; Execute Now
-                        </Button>
+                        <>
+                          {/* Maker-Checker Button */}
+                          {permissions.canCsvSubmitForChecker && (
+                            <Button
+                              variant={executionWindow?.isBusinessHours ? 'default' : 'secondary'}
+                              size="M"
+                              onClick={() => submitBatchWithMode('maker_checker')}
+                              loading={submittingBatch}
+                              disabled={isConsentRequired}
+                            >
+                              Submit for Checker Approval
+                            </Button>
+                          )}
+
+                          {/* Scheduled Off-Peak Queue or Immediate Button */}
+                          {executionWindow?.isBusinessHours ? (
+                            <>
+                              {permissions.canCsvQueueForOffPeak && (
+                                <Button
+                                  variant="secondary"
+                                  size="M"
+                                  onClick={() => submitBatchWithMode('queue_offpeak')}
+                                  loading={submittingBatch}
+                                  disabled={isConsentRequired}
+                                >
+                                  Queue for Off-Peak ({executionWindow?.offPeakStartTime || '18:00'})
+                                </Button>
+                              )}
+                              {permissions.canCsvForceRunNow && (
+                                <Button
+                                  variant="danger-light"
+                                  size="S"
+                                  onClick={() => submitBatchWithMode('immediate', true)}
+                                  loading={importing}
+                                  disabled={isConsentRequired}
+                                >
+                                  Force Run Now
+                                </Button>
+                              )}
+                            </>
+                          ) : (
+                            permissions.canCsvForceRunNow && (
+                              <Button
+                                variant="default"
+                                size="M"
+                                onClick={() => submitBatchWithMode('immediate')}
+                                loading={importing}
+                                disabled={isConsentRequired}
+                              >
+                                Confirm &amp; Execute Now
+                              </Button>
+                            )
+                          )}
+                        </>
                       )}
                     </Flex>
                   </Flex>

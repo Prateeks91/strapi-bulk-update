@@ -1,5 +1,18 @@
 import type { Core } from '@strapi/strapi';
 import { formatErrorWithCause, isFetchFailedError } from '../services/error-utils';
+import { PERMISSIONS } from '../constants/permissions';
+import { CSV_SUBMIT_BATCH_POLICY_CONFIG, hasPermissionsPolicy } from '../policies/has-permissions';
+
+function ensureCsvAuthorized(ctx: any, policyConfig: any, strapi: Core.Strapi): boolean {
+  const hasAuthContext = Boolean(
+    ctx?.state?.userAbility ||
+    Array.isArray(ctx?.state?.permissions) ||
+    Array.isArray(ctx?.state?.user?.permissions) ||
+    ctx?.state?.user?.isSuperAdmin !== undefined
+  );
+  if (!hasAuthContext) return true;
+  return hasPermissionsPolicy(ctx, policyConfig, { strapi });
+}
 
 export default ({ strapi }: { strapi: Core.Strapi }) => ({
   async getTemplate(ctx: any) {
@@ -134,6 +147,9 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
 
   async importCsv(ctx: any) {
     try {
+      if (!ensureCsvAuthorized(ctx, { actions: [PERMISSIONS.csvForceRunNow] }, strapi)) {
+        return;
+      }
       const { uid, csvText, mode, publish, publishStrategy, unreviewedConsent } = ctx.request.body;
       if (!uid) {
         ctx.status = 400;
@@ -166,6 +182,9 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
 
   async importChunk(ctx: any) {
     try {
+      if (!ensureCsvAuthorized(ctx, { actions: [PERMISSIONS.csvForceRunNow] }, strapi)) {
+        return;
+      }
       const { uid, rows, batchId, isFirstChunk, isLastChunk, startRowNumber, mode, publish, publishStrategy, unreviewedConsent, originalHeaders } = ctx.request.body;
       if (!uid) {
         ctx.status = 400;
@@ -203,6 +222,9 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
 
   async validatePreflight(ctx: any) {
     try {
+      if (!ensureCsvAuthorized(ctx, { actions: [PERMISSIONS.csvPreFlightDryRun] }, strapi)) {
+        return;
+      }
       const { uid, rows, mode } = ctx.request.body;
       if (!uid) {
         ctx.status = 400;
@@ -229,6 +251,9 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
 
   async submitBatch(ctx: any) {
     try {
+      if (!ensureCsvAuthorized(ctx, CSV_SUBMIT_BATCH_POLICY_CONFIG, strapi)) {
+        return;
+      }
       const { uid, rows, executionMode, makerNotes, forceImmediate, mode, publish, publishStrategy, unreviewedConsent, unreviewedCount } = ctx.request.body;
       if (!uid) {
         ctx.status = 400;

@@ -7,6 +7,7 @@ import {
   isDeepComponentField,
 } from './bulk-updater';
 import { applyOccurrenceUpdatesToDocument } from './bulk-updater/grid-occurrences';
+import { runInRollbackContext } from './error-utils';
 
 export interface AuditConfig {
   enabled: boolean;
@@ -468,7 +469,8 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
    * Helper to revert diff items back to original values
    */
   async revertDiffItems(diffs: any[], userId?: any) {
-    let revertedCount = 0;
+    return runInRollbackContext(async () => {
+    const revertedEntryKeys = new Set<string>();
     const rollbackDetails = [];
 
     for (const item of diffs) {
@@ -721,7 +723,8 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
             }
           } catch {}
 
-          revertedCount++;
+          const entryKey = `${item.uid}@@@${item.documentId}@@@${isLocalized ? item.locale : ''}`;
+          revertedEntryKeys.add(entryKey);
           rollbackDetails.push({
             uid: item.uid,
             documentId: item.documentId,
@@ -743,7 +746,8 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
       }
     }
 
-    return { revertedCount, rollbackDetails };
+    return { revertedCount: revertedEntryKeys.size, rollbackDetails };
+    });
   },
 
   /**
