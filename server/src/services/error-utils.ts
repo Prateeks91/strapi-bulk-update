@@ -4,7 +4,6 @@
  */
 
 const { AsyncLocalStorage } = require('async_hooks');
-
 const CRASH_GUARD_SYMBOL = Symbol.for('strapi-plugin-bulk-updater.undiciCrashGuardInstalled');
 const rollbackContextStorage = new AsyncLocalStorage<boolean>();
 
