@@ -1,6 +1,7 @@
 import type { Core } from '@strapi/strapi';
 import { DiscoveredSchema, DiscoveredField, discoverSchema } from './schema-discovery';
 import {
+  CsvColumnLayout,
   CsvExportMode,
   FlattenedLeafType,
   TargetObjectState,
@@ -20,6 +21,7 @@ export interface BulkUpdaterMetadata {
   locale?: string;
   exportedAt: string;
   exportMode?: CsvExportMode;
+  columnLayout?: CsvColumnLayout;
   targetObjectField?: string;
   targetObjectState?: TargetObjectState;
   applicableFields?: string[];
@@ -319,6 +321,7 @@ export function serializeDocumentsToCsv(
       locale: doc.locale || undefined,
       exportedAt,
       ...(flattenedMeta.exportMode ? { exportMode: flattenedMeta.exportMode } : {}),
+      ...(flattenedMeta.columnLayout ? { columnLayout: flattenedMeta.columnLayout } : {}),
       ...(flattenedMeta.selectedColumns ? { selectedColumns: flattenedMeta.selectedColumns } : {}),
       ...(flattenedMeta.targetObjectField ? { targetObjectField: flattenedMeta.targetObjectField } : {}),
       ...(flattenedMeta.targetObjectState ? { targetObjectState: flattenedMeta.targetObjectState } : {}),

@@ -24,6 +24,9 @@ import {
   extractMetadataFromRow,
   prepareCsvRowMutation,
   detectCsvBatchExportMode,
+  inspectRowMetadataMode,
+  normalizeSelectiveBeforeTargetRow,
+  findDuplicateCsvHeaders,
   normalizeExportMode,
   type CsvExportMode,
   type DetectedCsvExportMode,
@@ -1579,8 +1582,14 @@ export async function processCsvRows(
     diffs: [],
   };
 
+  const duplicateHeaders = findDuplicateCsvHeaders(originalHeaders);
   const batchModeInfo = detectCsvBatchExportMode(rows);
-  if (batchModeInfo.error) {
+  const batchLevelError =
+    duplicateHeaders.length > 0
+      ? `Duplicate CSV column header(s) detected: [${duplicateHeaders.join(', ')}]. Each column header must be unique.`
+      : batchModeInfo.error;
+
+  if (batchLevelError) {
     for (let i = 0; i < rows.length; i++) {
       const rowNumber = startRowNumber + i;
       const row = rows[i];
@@ -1591,7 +1600,7 @@ export async function processCsvRows(
         stats,
         rowNumber,
         row,
-        batchModeInfo.error,
+        batchLevelError,
         docId || undefined,
         originalHeaders
       );
@@ -1600,11 +1609,11 @@ export async function processCsvRows(
         collectionName: ct.info?.displayName || uid,
         documentId: docId || `(Row #${rowNumber})`,
         label: `Row #${rowNumber}`,
-        attribute: '__bulk_updater_metadata',
+        attribute: duplicateHeaders.length > 0 ? duplicateHeaders[0] : '__bulk_updater_metadata',
         oldValue: null,
         newValue: null,
         status: 'error',
-        message: batchModeInfo.error,
+        message: batchLevelError,
       });
     }
     return stats;
@@ -2601,6 +2610,7 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
     rows: Array<Record<string, string>>,
     options: {
       mode?: 'auto' | 'update' | 'create_or_override';
+      originalHeaders?: string[];
     } = {}
   ) {
     const ct = strapi.contentTypes[uid];
@@ -2610,6 +2620,7 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
 
     const { mode = 'auto' } = options;
     const attrs = ct.attributes || {};
+    const schema = discoverSchema(strapi, uid);
 
     let validationRulesService: any = null;
     let activeRules: any[] = [];
@@ -2635,6 +2646,29 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
     };
     const errors: Array<{ row: number; documentId?: string; error: string }> = [];
     const warnings: Array<{ row: number; documentId?: string; warning: string }> = [];
+
+    const duplicateHeaders = findDuplicateCsvHeaders(options.originalHeaders);
+    if (duplicateHeaders.length > 0) {
+      errors.push({
+        row: 1,
+        error: `Duplicate CSV column header(s) detected: [${duplicateHeaders.join(', ')}]. Each column header must be unique.`,
+      });
+      return {
+        success: true,
+        detectedExportMode: 'invalid' as DetectedCsvExportMode | 'invalid',
+        totalRows: rows.length,
+        validRows: 0,
+        estimatedUpdates: 0,
+        estimatedCreates: 0,
+        lifecycleStats,
+        hasErrors: true,
+        hasWarnings: false,
+        errors,
+        warnings: [],
+        totalErrorCount: errors.length,
+        totalWarningCount: 0,
+      };
+    }
 
     const batchModeInfo = detectCsvBatchExportMode(rows);
     if (batchModeInfo.error) {
@@ -2760,8 +2794,12 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
         }
       }
 
-      // 2. Schema Type Validation
-      for (const [colKey, rawVal] of Object.entries(row)) {
+      // 2. Schema Type Validation (strictly against normalized target columns; Before columns are ignored)
+      const rowMetaInfo = inspectRowMetadataMode(row);
+      const beforeTargetNorm = normalizeSelectiveBeforeTargetRow(row, rowMetaInfo, schema);
+      const normalizedScanRow = beforeTargetNorm.normalizedRow;
+
+      for (const [colKey, rawVal] of Object.entries(normalizedScanRow)) {
         if (!rawVal || rawVal.trim() === '') continue;
         const normalizedKey = colKey.toLowerCase().replace(/[\s_-]/g, '');
         if (SYSTEM_FIELD_KEYS.has(normalizedKey)) continue;

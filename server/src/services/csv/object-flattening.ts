@@ -14,11 +14,13 @@ export const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'proto
 
 export type CsvExportMode = 'all' | 'metafields' | 'topbarconfig' | 'selective';
 export type DetectedCsvExportMode = CsvExportMode | 'legacy';
+export type CsvColumnLayout = 'before_target';
 export type TargetObjectState = 'present' | 'empty_object' | 'null' | 'absent';
 export type FlattenedLeafType = 'string' | 'number' | 'boolean' | 'null' | 'array' | 'object';
 
 export interface FlattenedRowMeta {
   exportMode?: CsvExportMode;
+  columnLayout?: CsvColumnLayout;
   targetObjectField?: string;
   targetObjectState?: TargetObjectState;
   applicableFields?: string[];
@@ -40,10 +42,13 @@ export interface ExportColumnDescriptor {
   field?: DiscoveredField;
   componentSubDef?: Record<string, any>;
   isRepeatedNested?: boolean;
+  role?: 'before' | 'target';
+  targetKey?: string;
 }
 
 export interface ExportColumnPlan {
   exportMode: CsvExportMode;
+  columnLayout?: CsvColumnLayout;
   targetObjectField?: string;
   columns: ExportColumnDescriptor[];
   headers: string[];
@@ -277,6 +282,8 @@ export function buildExportColumnPlan(
   if (exportMode === 'selective' && hasSelectedColumns) {
     const columns: ExportColumnDescriptor[] = [];
     const headers: string[] = [];
+    const seenSelected = new Set<string>();
+    const cleanSelectedColumns: string[] = [];
 
     // 1. documentId by default
     columns.push({
@@ -295,7 +302,7 @@ export function buildExportColumnPlan(
     });
     headers.push('slug');
 
-    // 3. User selected columns
+    // 3. User selected columns exported as paired <field>_before and <field>_target columns
     for (const rawCol of options.selectedColumns!) {
       const colName = String(rawCol).trim();
       if (
@@ -303,14 +310,15 @@ export function buildExportColumnPlan(
         colName === 'documentId' ||
         colName === 'slug' ||
         colName === '__bulk_updater_metadata' ||
-        colName === '_bulk_updater_metadata'
+        colName === '_bulk_updater_metadata' ||
+        seenSelected.has(colName)
       ) {
         continue;
       }
-      if (headers.includes(colName)) {
-        continue;
-      }
+      seenSelected.add(colName);
+      cleanSelectedColumns.push(colName);
 
+      let baseDescriptor: Omit<ExportColumnDescriptor, 'header' | 'role' | 'targetKey'>;
       if (colName.includes('.')) {
         const rootKey = colName.split('.')[0];
         const rootField = schema.fields[rootKey];
@@ -320,41 +328,55 @@ export function buildExportColumnPlan(
           rootField?.rawType === 'dynamiczone' ||
           (Array.isArray(documents) && documents.some((d) => Array.isArray(d?.[rootKey])));
 
-        columns.push({
-          header: colName,
+        baseDescriptor = {
           kind: 'selective_nested',
           rootKey,
           isRepeatedNested: Boolean(isRepeated),
           field: rootField,
-        });
-        headers.push(colName);
+        };
       } else {
         const field = schema.fields[colName];
         if (field) {
-          columns.push({
-            header: colName,
+          baseDescriptor = {
             kind: 'field',
             rootKey: colName,
             field,
-          });
-          headers.push(colName);
+          };
         } else {
-          columns.push({
-            header: colName,
+          baseDescriptor = {
             kind: 'selective_nested',
             rootKey: colName,
             isRepeatedNested: false,
-          });
-          headers.push(colName);
+          };
         }
       }
+
+      const beforeHeader = `${colName}_before`;
+      const targetHeader = `${colName}_target`;
+
+      columns.push({
+        ...baseDescriptor,
+        header: beforeHeader,
+        role: 'before',
+        targetKey: colName,
+      });
+      headers.push(beforeHeader);
+
+      columns.push({
+        ...baseDescriptor,
+        header: targetHeader,
+        role: 'target',
+        targetKey: colName,
+      });
+      headers.push(targetHeader);
     }
 
     return {
       exportMode,
+      columnLayout: 'before_target',
       columns,
       headers,
-      selectedColumns: options.selectedColumns,
+      selectedColumns: cleanSelectedColumns,
     };
   }
 
@@ -427,6 +449,9 @@ export function extractRowFlattenedMetadata(
   };
 
   if (plan.exportMode === 'selective') {
+    if (plan.columnLayout === 'before_target') {
+      out.columnLayout = 'before_target';
+    }
     out.selectedColumns =
       plan.selectedColumns || plan.headers.filter((h) => h !== 'documentId' && h !== 'slug');
     return out;
@@ -495,8 +520,9 @@ export function serializePlannedCell(
   }
 
   if (col.kind === 'selective_nested') {
+    const lookupKey = col.targetKey || col.header;
     if (col.isRepeatedNested) {
-      const matches = getAllNestedValues(doc, col.header);
+      const matches = getAllNestedValues(doc, lookupKey);
       if (!matches || matches.length === 0) {
         return '';
       }
@@ -515,7 +541,7 @@ export function serializePlannedCell(
       });
       return JSON.stringify(occurrences);
     } else {
-      const val = getDeepProp(doc, col.header);
+      const val = getDeepProp(doc, lookupKey);
       if (val === undefined || val === null) return '';
       if (val instanceof Date) return val.toISOString();
       if (Array.isArray(val) || isPlainObject(val)) return JSON.stringify(val);
@@ -579,6 +605,7 @@ export function inspectRowMetadataMode(
   rawRow: Record<string, any>
 ): {
   mode: DetectedCsvExportMode;
+  columnLayout?: CsvColumnLayout;
   targetObjectField?: string;
   targetObjectState?: TargetObjectState;
   flatTypes?: Record<string, FlattenedLeafType>;
@@ -635,8 +662,21 @@ export function inspectRowMetadataMode(
     };
   }
 
+  let columnLayout: CsvColumnLayout | undefined;
+  if (parsed.columnLayout !== undefined) {
+    const rawLayout = String(parsed.columnLayout).trim().toLowerCase();
+    if (rawLayout !== 'before_target') {
+      return {
+        mode: rawMode as CsvExportMode,
+        error: `Unsupported CSV columnLayout "${parsed.columnLayout}" in metadata.`,
+      };
+    }
+    columnLayout = 'before_target';
+  }
+
   return {
     mode: rawMode as CsvExportMode,
+    ...(columnLayout ? { columnLayout } : {}),
     targetObjectField:
       typeof parsed.targetObjectField === 'string' && parsed.targetObjectField.trim()
         ? parsed.targetObjectField.trim()
@@ -673,6 +713,233 @@ export function detectCsvBatchExportMode(
 
   const first = Array.from(seenModes)[0];
   return { mode: first || 'legacy' };
+}
+
+const PRESERVED_SYSTEM_AND_STATUS_KEYS = new Set([
+  '__bulk_updater_metadata',
+  '_bulk_updater_metadata',
+  'documentId',
+  'document_id',
+  'Document ID',
+  'Document Id',
+  'docId',
+  'id',
+  'ID',
+  'Id',
+  'slug',
+  'locale',
+  'Locale',
+  'strapi_locale',
+  'status',
+  'Status',
+  'STATUS',
+  'Published Status',
+  'published_status',
+  'strapi_status',
+  'publishedAt',
+  'published_at',
+  'PublishedAt',
+]);
+
+/**
+ * Returns duplicate non-empty CSV header names while preserving their first-seen order.
+ */
+export function findDuplicateCsvHeaders(headers?: string[]): string[] {
+  if (!Array.isArray(headers) || headers.length === 0) return [];
+  const seen = new Set<string>();
+  const duplicates: string[] = [];
+  for (const raw of headers) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) continue;
+    if (seen.has(trimmed)) {
+      if (!duplicates.includes(trimmed)) {
+        duplicates.push(trimmed);
+      }
+    } else {
+      seen.add(trimmed);
+    }
+  }
+  return duplicates;
+}
+
+function hasCanonicalSchemaTarget(schema: DiscoveredSchema | undefined, key: string): boolean {
+  if (!schema || !key) return false;
+  if (schema.fields && Object.prototype.hasOwnProperty.call(schema.fields, key)) {
+    return true;
+  }
+  const bracketIdx = key.indexOf('[');
+  const dotIdx = key.indexOf('.');
+  let rootKey = key;
+  if (bracketIdx > 0 && (dotIdx === -1 || bracketIdx < dotIdx)) {
+    rootKey = key.slice(0, bracketIdx);
+  } else if (dotIdx > 0) {
+    rootKey = key.slice(0, dotIdx);
+  }
+  return Boolean(rootKey && schema.fields && Object.prototype.hasOwnProperty.call(schema.fields, rootKey));
+}
+
+/**
+ * Normalizes a Before/Target selective CSV row into a non-mutating working copy containing
+ * ONLY Target column values mapped back to canonical attribute keys, while completely
+ * excluding Before columns so they can never enter validation or update payloads.
+ */
+export function normalizeSelectiveBeforeTargetRow<T extends Record<string, any>>(
+  rawRow: T,
+  rowInfo: ReturnType<typeof inspectRowMetadataMode>,
+  schema?: DiscoveredSchema
+): {
+  normalizedRow: T;
+  isBeforeTarget: boolean;
+  ignoredBeforeColumns: string[];
+  mappedTargetFields: string[];
+  errors: string[];
+} {
+  if (!rawRow || typeof rawRow !== 'object') {
+    return {
+      normalizedRow: rawRow,
+      isBeforeTarget: false,
+      ignoredBeforeColumns: [],
+      mappedTargetFields: [],
+      errors: [],
+    };
+  }
+
+  // 1. Metadata-declared Before/Target selective layout
+  if (rowInfo.mode === 'selective' && rowInfo.columnLayout === 'before_target') {
+    const normalizedRow: Record<string, any> = {};
+    const ignoredBeforeColumns: string[] = [];
+    const mappedTargetFields: string[] = [];
+    const errors: string[] = [];
+
+    const selectedCols = Array.isArray(rowInfo.selectedColumns)
+      ? rowInfo.selectedColumns.map((c) => String(c).trim()).filter(Boolean)
+      : [];
+
+    const beforeSet = new Set<string>();
+    const targetMap = new Map<string, string>();
+    for (const col of selectedCols) {
+      beforeSet.add(`${col}_before`);
+      targetMap.set(`${col}_target`, col);
+    }
+
+    if (selectedCols.length > 0) {
+      const hasAnyTargetCol = selectedCols.some((col) =>
+        Object.prototype.hasOwnProperty.call(rawRow, `${col}_target`)
+      );
+      const presentBeforeCols = selectedCols.filter((col) =>
+        Object.prototype.hasOwnProperty.call(rawRow, `${col}_before`)
+      );
+      if (!hasAnyTargetCol && presentBeforeCols.length > 0) {
+        const expectedTargets = presentBeforeCols.map((col) => `${col}_target`);
+        errors.push(
+          `Missing Target column(s) [${expectedTargets.join(', ')}] in Before/Target CSV. Import requires "<field>_target" headers.`
+        );
+      }
+    }
+
+    for (const [k, v] of Object.entries(rawRow)) {
+      if (PRESERVED_SYSTEM_AND_STATUS_KEYS.has(k)) {
+        normalizedRow[k] = v;
+        continue;
+      }
+
+      if (beforeSet.size > 0) {
+        if (beforeSet.has(k)) {
+          ignoredBeforeColumns.push(k);
+          continue;
+        }
+        if (targetMap.has(k)) {
+          const canonicalKey = targetMap.get(k)!;
+          normalizedRow[canonicalKey] = v;
+          mappedTargetFields.push(canonicalKey);
+        }
+        // Any column not in targetMap / preserved system keys is skipped in strict before_target mode
+      } else {
+        if (k.endsWith('_before')) {
+          ignoredBeforeColumns.push(k);
+          continue;
+        }
+        if (k.endsWith('_target')) {
+          const canonicalKey = k.slice(0, -7);
+          if (canonicalKey) {
+            normalizedRow[canonicalKey] = v;
+            mappedTargetFields.push(canonicalKey);
+          }
+        }
+      }
+    }
+
+    return {
+      normalizedRow: normalizedRow as T,
+      isBeforeTarget: true,
+      ignoredBeforeColumns,
+      mappedTargetFields,
+      errors,
+    };
+  }
+
+  // 2. Conservative fallback if metadata was stripped from a Before/Target selective CSV
+  if (rowInfo.mode === 'legacy' && schema) {
+    const pairedBases = new Map<string, { beforeKey: string; targetKey: string }>();
+    for (const key of Object.keys(rawRow)) {
+      if (PRESERVED_SYSTEM_AND_STATUS_KEYS.has(key) || !key.endsWith('_target')) continue;
+      const base = key.slice(0, -7);
+      if (!base) continue;
+      const beforeKey = `${base}_before`;
+      const isLiteralTargetAttr = Boolean(schema.fields && Object.prototype.hasOwnProperty.call(schema.fields, key));
+      const isLiteralBeforeAttr = Boolean(schema.fields && Object.prototype.hasOwnProperty.call(schema.fields, beforeKey));
+      if (
+        !isLiteralTargetAttr &&
+        !isLiteralBeforeAttr &&
+        Object.prototype.hasOwnProperty.call(rawRow, beforeKey) &&
+        hasCanonicalSchemaTarget(schema, base)
+      ) {
+        pairedBases.set(base, { beforeKey, targetKey: key });
+      }
+    }
+
+    if (pairedBases.size > 0) {
+      const beforeSet = new Set<string>();
+      const targetMap = new Map<string, string>();
+      for (const [base, pair] of pairedBases.entries()) {
+        beforeSet.add(pair.beforeKey);
+        targetMap.set(pair.targetKey, base);
+      }
+      const normalizedRow: Record<string, any> = {};
+      const ignoredBeforeColumns: string[] = [];
+      const mappedTargetFields: string[] = [];
+
+      for (const [k, v] of Object.entries(rawRow)) {
+        if (beforeSet.has(k)) {
+          ignoredBeforeColumns.push(k);
+          continue;
+        }
+        if (targetMap.has(k)) {
+          const canonicalKey = targetMap.get(k)!;
+          normalizedRow[canonicalKey] = v;
+          mappedTargetFields.push(canonicalKey);
+          continue;
+        }
+        normalizedRow[k] = v;
+      }
+
+      return {
+        normalizedRow: normalizedRow as T,
+        isBeforeTarget: true,
+        ignoredBeforeColumns,
+        mappedTargetFields,
+        errors: [],
+      };
+    }
+  }
+
+  return {
+    normalizedRow: rawRow,
+    isBeforeTarget: false,
+    ignoredBeforeColumns: [],
+    mappedTargetFields: [],
+    errors: [],
+  };
 }
 
 /**

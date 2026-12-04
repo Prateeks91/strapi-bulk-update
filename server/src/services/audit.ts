@@ -84,6 +84,130 @@ export function withRollbackLock<T>(fn: () => Promise<T>): Promise<T> {
   });
 }
 
+export interface RollbackOverlapWarning {
+  hasOverlap: boolean;
+  newerActiveBatchIds: string[];
+  affectedDocumentIds: string[];
+  affectedEntryCount: number;
+}
+
+function getDiffEntryKey(item: any): string {
+  const loc = item?.locale && item.locale !== 'null' && item.locale !== 'undefined' ? item.locale : '';
+  return `${item.uid}@@@${item.documentId}@@@${loc}`;
+}
+
+function getRevertibleDiffs(diffs: any): any[] {
+  if (!Array.isArray(diffs)) return [];
+  return diffs.filter(
+    (item: any) => item?.status === 'updated' && item?.uid && item?.documentId && item?.attribute
+  );
+}
+
+/**
+ * Checks whether rolling back a historical batch at `targetIdx` overlaps any newer
+ * non-rolled-back batches touching the same `(uid, documentId, locale)` entries.
+ */
+export function computeRollbackOverlap(sortedHistory: any[], targetIdx: number): RollbackOverlapWarning {
+  const empty: RollbackOverlapWarning = {
+    hasOverlap: false,
+    newerActiveBatchIds: [],
+    affectedDocumentIds: [],
+    affectedEntryCount: 0,
+  };
+  if (targetIdx <= 0 || targetIdx >= sortedHistory.length) {
+    return empty;
+  }
+
+  const targetDiffs = getRevertibleDiffs(sortedHistory[targetIdx]?.diffs);
+  if (targetDiffs.length === 0) {
+    return empty;
+  }
+
+  const targetEntryKeys = new Set(targetDiffs.map(getDiffEntryKey));
+  const newerActiveBatchIds: string[] = [];
+  const affectedEntryKeySet = new Set<string>();
+  const affectedDocumentIdSet = new Set<string>();
+
+  for (let i = 0; i < targetIdx; i++) {
+    const newer = sortedHistory[i];
+    if (!newer || newer.isRolledBack) continue;
+
+    const newerDiffs = getRevertibleDiffs(newer.diffs);
+    let batchOverlaps = false;
+    for (const nd of newerDiffs) {
+      const key = getDiffEntryKey(nd);
+      if (targetEntryKeys.has(key)) {
+        batchOverlaps = true;
+        affectedEntryKeySet.add(key);
+        if (nd.documentId) affectedDocumentIdSet.add(String(nd.documentId));
+      }
+    }
+
+    if (batchOverlaps && newer.batchId) {
+      newerActiveBatchIds.push(String(newer.batchId));
+    }
+  }
+
+  return {
+    hasOverlap: newerActiveBatchIds.length > 0,
+    newerActiveBatchIds,
+    affectedDocumentIds: Array.from(affectedDocumentIdSet),
+    affectedEntryCount: affectedEntryKeySet.size,
+  };
+}
+
+function isBatchRollbackEligible(rec: any): boolean {
+  if (!rec || rec.isRolledBack) return false;
+  const rawDiffs = Array.isArray(rec.diffs) ? rec.diffs : [];
+  if (rawDiffs.length === 0) return true;
+  return getRevertibleDiffs(rawDiffs).length > 0;
+}
+
+function enrichAuditHistoryWithRollbackMeta(sortedHistory: any[]): any[] {
+  const latestRecord = sortedHistory.length > 0 ? sortedHistory[0] : null;
+  return sortedHistory.map((rec: any, idx: number) => ({
+    ...rec,
+    isLatestEligible: Boolean(
+      latestRecord && rec.batchId === latestRecord.batchId && !latestRecord.isRolledBack
+    ),
+    isRollbackEligible: isBatchRollbackEligible(rec),
+    overlapWarning: !rec?.isRolledBack
+      ? computeRollbackOverlap(sortedHistory, idx)
+      : { hasOverlap: false, newerActiveBatchIds: [], affectedDocumentIds: [], affectedEntryCount: 0 },
+  }));
+}
+
+function validateRollbackCandidate(
+  sortedHistory: any[],
+  batchId: string,
+  confirmOverwrite?: boolean
+): { targetRecord: any; overlap: RollbackOverlapWarning } {
+  const targetIdx = sortedHistory.findIndex((r: any) => r.batchId === batchId);
+  if (targetIdx === -1) {
+    throw new Error(`Batch record with ID "${batchId}" was not found in audit trail.`);
+  }
+
+  const targetRecord = sortedHistory[targetIdx];
+
+  if (targetRecord.isRolledBack) {
+    throw new Error(`Batch "${batchId}" has already been rolled back.`);
+  }
+
+  const rawDiffs = Array.isArray(targetRecord.diffs) ? targetRecord.diffs : [];
+  if (rawDiffs.length > 0 && getRevertibleDiffs(rawDiffs).length === 0) {
+    throw new Error(`Batch "${batchId}" has no revertible updates to roll back.`);
+  }
+
+  const overlap = computeRollbackOverlap(sortedHistory, targetIdx);
+  if (overlap.hasOverlap && !confirmOverwrite) {
+    throw new Error(
+      `Historical rollback of batch "${batchId}" overlaps newer active batch(es) [${overlap.newerActiveBatchIds.join(', ')}] on ${overlap.affectedEntryCount} entry/entries and will overwrite newer changes/status with pre-batch snapshots. Pass confirmOverwrite=true to proceed.`
+    );
+  }
+
+  return { targetRecord, overlap };
+}
+
 export default ({ strapi }: { strapi: Core.Strapi }) => ({
   /**
    * Detects whether Strapi Enterprise Native Audit Log service is available.
@@ -380,14 +504,7 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
         const stored = (await store.get({})) || { history: [] };
         const rawHistory = Array.isArray(stored.history) ? stored.history : [];
         const sortedHistory = sortAuditRecordsDesc(rawHistory);
-        const latestRecord = sortedHistory.length > 0 ? sortedHistory[0] : null;
-
-        const history = sortedHistory.map((rec: any) => ({
-          ...rec,
-          isLatestEligible: Boolean(
-            latestRecord && rec.batchId === latestRecord.batchId && !latestRecord.isRolledBack
-          ),
-        }));
+        const history = enrichAuditHistoryWithRollbackMeta(sortedHistory);
 
         return {
           enabled: true,
@@ -440,14 +557,7 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
       }));
 
       const sortedHistory = sortAuditRecordsDesc(normalized);
-      const latestRecord = sortedHistory.length > 0 ? sortedHistory[0] : null;
-
-      const history = sortedHistory.map((rec: any) => ({
-        ...rec,
-        isLatestEligible: Boolean(
-          latestRecord && rec.batchId === latestRecord.batchId && !latestRecord.isRolledBack
-        ),
-      }));
+      const history = enrichAuditHistoryWithRollbackMeta(sortedHistory);
 
       return {
         enabled: true,
@@ -751,11 +861,11 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
   },
 
   /**
-   * Performs deterministic rollback of a batch.
-   * Strict invariant: ONLY the latest completed update is eligible for rollback.
-   * Older completed updates, already rolled-back updates, and pending/failed/executing batches are strictly rejected.
+   * Performs deterministic rollback of an eligible batch (latest or historical).
+   * Already rolled-back updates, non-revertible batches, and pending/failed/executing batches are rejected.
+   * Historical batches overlapping newer active batches on shared entries require `confirmOverwrite: true`.
    */
-  async rollbackBatch(batchId: string, currentUser?: any) {
+  async rollbackBatch(batchId: string, currentUser?: any, options?: { confirmOverwrite?: boolean }) {
     return withRollbackLock(async () => {
       const config = this.getAuditConfig();
       if (!config.enabled) {
@@ -800,19 +910,11 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
         }
 
         const sortedHistory = sortAuditRecordsDesc(rawHistory);
-        const targetRecord = sortedHistory.find((r: any) => r.batchId === batchId);
-        if (!targetRecord) {
-          throw new Error(`Batch record with ID "${batchId}" was not found in audit trail.`);
-        }
-
-        const latestRecord = sortedHistory[0];
-        if (latestRecord.batchId !== batchId) {
-          throw new Error('Only the latest completed update can be rolled back. Older batch updates cannot be rolled back.');
-        }
-
-        if (targetRecord.isRolledBack) {
-          throw new Error(`Batch "${batchId}" has already been rolled back.`);
-        }
+        const { targetRecord, overlap } = validateRollbackCandidate(
+          sortedHistory,
+          batchId,
+          options?.confirmOverwrite
+        );
 
         const diffs = Array.isArray(targetRecord.diffs) ? targetRecord.diffs : [];
         const { revertedCount, rollbackDetails } = await this.revertDiffItems(diffs, currentUser?.id);
@@ -851,6 +953,7 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
           success: true,
           batchId,
           revertedCount,
+          overwrittenBatchIds: overlap.hasOverlap ? overlap.newerActiveBatchIds : [],
           details: rollbackDetails,
         };
       }
@@ -888,19 +991,11 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
       }));
 
       const sortedHistory = sortAuditRecordsDesc(normalizedHistory);
-      const targetRecord = sortedHistory.find((r: any) => r.batchId === batchId);
-      if (!targetRecord) {
-        throw new Error(`Batch record with ID "${batchId}" was not found in audit trail.`);
-      }
-
-      const latestRecord = sortedHistory[0];
-      if (latestRecord.batchId !== batchId) {
-        throw new Error('Only the latest completed update can be rolled back. Older batch updates cannot be rolled back.');
-      }
-
-      if (targetRecord.isRolledBack) {
-        throw new Error(`Batch "${batchId}" has already been rolled back.`);
-      }
+      const { targetRecord, overlap } = validateRollbackCandidate(
+        sortedHistory,
+        batchId,
+        options?.confirmOverwrite
+      );
 
       const diffs = Array.isArray(targetRecord.diffs) ? targetRecord.diffs : [];
       const { revertedCount, rollbackDetails } = await this.revertDiffItems(diffs, currentUser?.id);
@@ -942,6 +1037,7 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
         success: true,
         batchId,
         revertedCount,
+        overwrittenBatchIds: overlap.hasOverlap ? overlap.newerActiveBatchIds : [],
         details: rollbackDetails,
       };
     });

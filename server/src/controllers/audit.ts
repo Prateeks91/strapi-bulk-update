@@ -17,7 +17,8 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
       const { batchId } = ctx.params;
       const service = strapi.plugin('bulk-updater').service('audit');
       const currentUser = ctx.state.user;
-      const result = await service.rollbackBatch(batchId, currentUser);
+      const confirmOverwrite = Boolean(ctx.request?.body?.confirmOverwrite);
+      const result = await service.rollbackBatch(batchId, currentUser, { confirmOverwrite });
       ctx.body = result;
     } catch (err: any) {
       ctx.status = 400;

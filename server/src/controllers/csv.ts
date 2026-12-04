@@ -225,7 +225,7 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
       if (!ensureCsvAuthorized(ctx, { actions: [PERMISSIONS.csvPreFlightDryRun] }, strapi)) {
         return;
       }
-      const { uid, rows, mode } = ctx.request.body;
+      const { uid, rows, mode, originalHeaders } = ctx.request.body;
       if (!uid) {
         ctx.status = 400;
         ctx.body = { success: false, error: 'Target collection UID is required.' };
@@ -240,6 +240,7 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
       const csvService = strapi.plugin('bulk-updater').service('csv');
       const result = await csvService.validatePreflight(uid, rows, {
         mode: mode === 'update' ? 'update' : mode === 'create_or_override' ? 'create_or_override' : 'auto',
+        originalHeaders: Array.isArray(originalHeaders) ? originalHeaders.map(String) : undefined,
       });
 
       ctx.body = result;
