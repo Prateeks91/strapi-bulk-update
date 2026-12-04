@@ -957,6 +957,7 @@ export default function CsvManagerTab() {
         uid: selectedUid,
         rows: enrichedRecords,
         mode: importMode,
+        ...(originalHeaders.length > 0 ? { originalHeaders } : {}),
       });
       if (res.data && res.data.success) {
         setPreflightReport(res.data);
@@ -1589,7 +1590,7 @@ export default function CsvManagerTab() {
               <Box padding={3} background={selectedDataAttrs.length > 0 ? "primary100" : "neutral100"} hasRadius>
                 <Typography variant="pi" textColor={selectedDataAttrs.length > 0 ? "primary700" : "neutral700"}>
                   {selectedDataAttrs.length > 0
-                    ? `Selective Export: Exports Document ID, Slug, and only the selected columns (${selectedDataAttrs.length} selected). Unselected fields and sibling nested properties remain completely protected during CSV import.`
+                    ? `Selective Export: Exports Document ID, Slug, and paired _before / _target columns for the selected fields (${selectedDataAttrs.length} field${selectedDataAttrs.length > 1 ? 's' : ''}). Edit only _target columns; _before columns, unselected fields, and sibling nested properties remain protected during CSV import.`
                     : 'Full Collection Export: No specific columns selected. All fields will be exported with complete deep nesting preserved in JSON format.'}
                 </Typography>
               </Box>

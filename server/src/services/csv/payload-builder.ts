@@ -17,6 +17,7 @@ import {
   setDeepProp,
   inspectRowMetadataMode,
   isPlainObject,
+  normalizeSelectiveBeforeTargetRow,
   parseFirstLevelCellValue,
   reconstructTargetedFirstLevelObject,
   resolveTargetObjectField,
@@ -467,20 +468,33 @@ export async function prepareCsvRowMutation(
   const isPartialUpdate = options.isPartialUpdate !== false;
   const isCreate = options.isCreate !== undefined ? options.isCreate : !existingDoc;
 
-  // Strip formula prefix if present
-  const unescapedRow: Record<string, string> = {};
+  // Strip formula prefix if present (without mutating rawRow)
+  const rawUnescapedRow: Record<string, string> = {};
   for (const [k, v] of Object.entries(rawRow || {})) {
     let cleanVal = v;
     if (typeof cleanVal === 'string' && /^'[=+@-]/.test(cleanVal)) {
       cleanVal = cleanVal.substring(1);
     }
-    unescapedRow[k] = cleanVal;
+    rawUnescapedRow[k] = cleanVal;
   }
 
-  const rowInfo = inspectRowMetadataMode(unescapedRow);
+  const rowInfo = inspectRowMetadataMode(rawUnescapedRow);
   if (rowInfo.error) {
     errors.push(rowInfo.error);
   }
+
+  const beforeTargetNorm = normalizeSelectiveBeforeTargetRow(rawUnescapedRow, rowInfo, schema);
+  if (beforeTargetNorm.errors.length > 0) {
+    errors.push(...beforeTargetNorm.errors);
+    return {
+      payload: {},
+      errors,
+      warnings,
+      detectedMode: rowInfo.mode,
+      rowMeta: rowInfo,
+    };
+  }
+  const unescapedRow: Record<string, string> = beforeTargetNorm.normalizedRow;
 
   const detectedMode = rowInfo.mode;
   if (options.expectedExportMode && detectedMode !== options.expectedExportMode) {
@@ -646,6 +660,18 @@ export async function prepareCsvRowMutation(
           }
         } else if (field.category === 'json') {
           targetVal = parseFirstLevelCellValue(strCell, 'object', currentVal).value;
+        } else if (field.category === 'blocks') {
+          if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+            try {
+              const parsedBlocks = JSON.parse(trimmed);
+              targetVal = Array.isArray(parsedBlocks) ? parsedBlocks : [parsedBlocks];
+            } catch {
+              errors.push(`Column "${colKey}": Invalid JSON blocks value.`);
+              continue;
+            }
+          } else {
+            targetVal = [{ type: 'paragraph', children: [{ type: 'text', text: strCell }] }];
+          }
         } else if (field.category === 'relation_to_one') {
           targetVal = resolveRelationPayload(strCell, false);
         } else if (field.category === 'relation_to_many') {
@@ -658,7 +684,44 @@ export async function prepareCsvRowMutation(
           targetVal = strCell;
         }
 
-        if (!deepEqualValues(targetVal, currentVal)) {
+        let hasFieldChanged = true;
+        if (field?.category === 'relation_to_one' || field?.category === 'relation_to_many') {
+          if (
+            targetVal &&
+            typeof targetVal === 'object' &&
+            Array.isArray(targetVal.set) &&
+            !targetVal.connect &&
+            !targetVal.disconnect
+          ) {
+            const existingDocIds = Array.isArray(currentVal)
+              ? currentVal.map((item: any) => String(item?.documentId || item?.id || item)).filter(Boolean)
+              : currentVal && typeof currentVal === 'object'
+              ? currentVal.documentId || currentVal.id
+                ? [String(currentVal.documentId || currentVal.id)]
+                : []
+              : currentVal !== null && currentVal !== undefined && currentVal !== ''
+              ? [String(currentVal)]
+              : [];
+            hasFieldChanged = !deepEqualValues(targetVal.set, existingDocIds);
+          } else {
+            hasFieldChanged = !deepEqualValues(targetVal, currentVal);
+          }
+        } else if (field?.category === 'media_single') {
+          const existingMediaId =
+            currentVal && typeof currentVal === 'object' ? currentVal.id ?? null : currentVal ?? null;
+          hasFieldChanged = (targetVal ?? null) !== existingMediaId;
+        } else if (field?.category === 'media_to_many') {
+          const existingMediaIds = Array.isArray(currentVal)
+            ? currentVal
+                .map((f: any) => (f && typeof f === 'object' ? f.id : f))
+                .filter((v: any) => v !== undefined && v !== null)
+            : [];
+          hasFieldChanged = !deepEqualValues(Array.isArray(targetVal) ? targetVal : [], existingMediaIds);
+        } else {
+          hasFieldChanged = !deepEqualValues(targetVal, currentVal);
+        }
+
+        if (hasFieldChanged) {
           payload[colKey] = targetVal;
           hasRowChanges = true;
         }

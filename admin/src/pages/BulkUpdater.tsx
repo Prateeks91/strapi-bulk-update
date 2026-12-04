@@ -124,6 +124,13 @@ interface AuditRecord {
   rolledBackBy: string | null;
   executedAt: string;
   isLatestEligible?: boolean;
+  isRollbackEligible?: boolean;
+  overlapWarning?: {
+    hasOverlap: boolean;
+    newerActiveBatchIds: string[];
+    affectedDocumentIds: string[];
+    affectedEntryCount: number;
+  };
 }
 
 interface ExecutionWindowInfo {
@@ -3167,13 +3174,23 @@ const BulkUpdater: React.FC = () => {
 
   // Perform Rollback
   const handleRollback = async (batchId: string) => {
-    if (!window.confirm(`Are you sure you want to roll back all changes made in batch "${batchId}"?`)) {
+    const targetRec = auditHistory.find((r) => r.batchId === batchId);
+    const overlap = targetRec?.overlapWarning;
+
+    const confirmMessage = overlap?.hasOverlap
+      ? `WARNING: Batch "${batchId}" touches ${overlap.affectedEntryCount} entry/entries that were also modified by newer active batch(es): ${overlap.newerActiveBatchIds.join(', ')}.\n\nRolling back will restore pre-batch data and previous publishing status from before "${batchId}", overwriting newer changes on those entries.\n\nAre you sure you want to proceed?`
+      : `Are you sure you want to roll back all changes made in batch "${batchId}"?`;
+
+    if (!window.confirm(confirmMessage)) {
       return;
     }
 
     try {
       setRollingBackBatchId(batchId);
-      const res = await post(`/bulk-updater/audit/${batchId}/rollback`);
+      const res = await post(
+        `/bulk-updater/audit/${batchId}/rollback`,
+        overlap?.hasOverlap ? { confirmOverwrite: true } : undefined
+      );
 
       if (res.data && res.data.success) {
         toggleNotification({
@@ -3189,9 +3206,13 @@ const BulkUpdater: React.FC = () => {
         });
       }
     } catch (err: any) {
+      const errMsg = err.response?.data?.error || err.message || 'Rollback encountered an error.';
+      if (typeof errMsg === 'string' && errMsg.includes('confirmOverwrite')) {
+        await fetchAuditHistory();
+      }
       toggleNotification({
         type: 'danger',
-        message: err.response?.data?.error || err.message || 'Rollback encountered an error.',
+        message: errMsg,
       });
     } finally {
       setRollingBackBatchId(null);
@@ -5290,12 +5311,16 @@ const BulkUpdater: React.FC = () => {
                   {sortedAuditHistory.map((rec) => {
                     const isExpanded = expandedDiffBatchId === rec.batchId;
                     const dateStr = new Date(rec.executedAt).toLocaleString();
-                    const isLatestEligible = Boolean(
-                      rec.isLatestEligible ??
-                        (latestCompletedBatch &&
-                          rec.batchId === latestCompletedBatch.batchId &&
-                          !latestCompletedBatch.isRolledBack)
+                    const canRollbackRow = Boolean(
+                      rec.isRollbackEligible ??
+                        (!rec.isRolledBack &&
+                          (!Array.isArray(rec.diffs) ||
+                            rec.diffs.length === 0 ||
+                            rec.diffs.some(
+                              (d: any) => d?.status === 'updated' && d?.uid && d?.documentId && d?.attribute
+                            )))
                     );
+                    const hasOverlapWarning = Boolean(!rec.isRolledBack && rec.overlapWarning?.hasOverlap);
 
                     return (
                       <React.Fragment key={rec.batchId}>
@@ -5392,9 +5417,22 @@ const BulkUpdater: React.FC = () => {
                                 )}
                               </Box>
                             ) : (
-                              <Badge backgroundColor="success100" textColor="success700">
-                                ACTIVE (APPLIED)
-                              </Badge>
+                              <Box>
+                                <Badge backgroundColor="success100" textColor="success700">
+                                  ACTIVE (APPLIED)
+                                </Badge>
+                                {hasOverlapWarning && (
+                                  <Typography
+                                    variant="pi"
+                                    textColor="warning600"
+                                    display="block"
+                                    style={{ wordBreak: 'break-word', marginTop: 2 }}
+                                    title={`Newer active batch(es) modified overlapping entries: ${rec.overlapWarning?.newerActiveBatchIds.join(', ')}`}
+                                  >
+                                    Newer edits exist on shared entries
+                                  </Typography>
+                                )}
+                              </Box>
                             )}
                           </Td>
                           <Td style={{ minWidth: 160, textAlign: 'right', whiteSpace: 'nowrap' }}>
@@ -5424,18 +5462,27 @@ const BulkUpdater: React.FC = () => {
                                 </Button>
                               )}
                               {!rec.isRolledBack && permissions.canAuditRollback && (
-                                isLatestEligible ? (
-                                  <Button
-                                    variant="danger"
-                                    size="S"
-                                    loading={rollingBackBatchId === rec.batchId}
-                                    onClick={() => handleRollback(rec.batchId)}
+                                canRollbackRow ? (
+                                  <span
+                                    title={
+                                      hasOverlapWarning
+                                        ? `Historical rollback will overwrite newer edits from: ${rec.overlapWarning?.newerActiveBatchIds.join(', ')}`
+                                        : 'Roll back changes made by this batch'
+                                    }
+                                    style={{ display: 'inline-flex' }}
                                   >
-                                    Rollback
-                                  </Button>
+                                    <Button
+                                      variant="danger"
+                                      size="S"
+                                      loading={rollingBackBatchId === rec.batchId}
+                                      onClick={() => handleRollback(rec.batchId)}
+                                    >
+                                      Rollback
+                                    </Button>
+                                  </span>
                                 ) : (
                                   <span
-                                    title="Only the latest completed update can be rolled back."
+                                    title="This batch has no revertible field updates."
                                     style={{ display: 'inline-flex', cursor: 'not-allowed' }}
                                   >
                                     <Button
