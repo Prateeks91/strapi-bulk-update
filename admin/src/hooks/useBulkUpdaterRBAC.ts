@@ -22,6 +22,8 @@ export interface BulkUpdaterRBACPermissions {
   canAuditView: boolean;
   canAuditDetails: boolean;
   canAuditRollback: boolean;
+  canAuditHistoryFilter: boolean;
+  canAuditHistoryDelete: boolean;
   canApprovalView: boolean;
   canApprovalApprove: boolean;
   canApprovalReject: boolean;
@@ -88,6 +90,8 @@ export function useBulkUpdaterRBAC(): BulkUpdaterRBACPermissions {
         canAuditView: true,
         canAuditDetails: true,
         canAuditRollback: true,
+        canAuditHistoryFilter: true,
+        canAuditHistoryDelete: true,
         canApprovalView: true,
         canApprovalApprove: true,
         canApprovalReject: true,
@@ -120,6 +124,8 @@ export function useBulkUpdaterRBAC(): BulkUpdaterRBACPermissions {
         canAuditView: false,
         canAuditDetails: false,
         canAuditRollback: false,
+        canAuditHistoryFilter: false,
+        canAuditHistoryDelete: false,
         canApprovalView: false,
         canApprovalApprove: false,
         canApprovalReject: false,
@@ -164,6 +170,8 @@ export function useBulkUpdaterRBAC(): BulkUpdaterRBACPermissions {
         canAuditView: true,
         canAuditDetails: true,
         canAuditRollback: true,
+        canAuditHistoryFilter: true,
+        canAuditHistoryDelete: true,
         canApprovalView: true,
         canApprovalApprove: true,
         canApprovalReject: true,
@@ -196,6 +204,8 @@ export function useBulkUpdaterRBAC(): BulkUpdaterRBACPermissions {
     const canAuditView = has(PERMISSIONS.auditView);
     const canAuditDetails = has(PERMISSIONS.auditDetails);
     const canAuditRollback = has(PERMISSIONS.auditRollback);
+    const canAuditHistoryFilter = has(PERMISSIONS.auditHistoryFilter);
+    const canAuditHistoryDelete = has(PERMISSIONS.auditHistoryDelete);
 
     const canApprovalView = has(PERMISSIONS.approvalView);
     const canApprovalApprove = has(PERMISSIONS.approvalApprove);
@@ -243,6 +253,8 @@ export function useBulkUpdaterRBAC(): BulkUpdaterRBACPermissions {
       canAuditView,
       canAuditDetails,
       canAuditRollback,
+      canAuditHistoryFilter,
+      canAuditHistoryDelete,
       canApprovalView,
       canApprovalApprove,
       canApprovalReject,

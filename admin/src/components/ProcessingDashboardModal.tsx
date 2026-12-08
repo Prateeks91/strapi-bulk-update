@@ -350,7 +350,7 @@ export default function ProcessingDashboardModal({
                 </button>
                 {job?.createdAt && (
                   <Typography variant="pi" textColor="neutral500">
-                    • Submitted at {new Date(job.createdAt).toLocaleTimeString()}
+                    • Submitted at {new Date(job.createdAt).toLocaleTimeString(undefined, { timeZone: 'Asia/Kolkata' })}
                   </Typography>
                 )}
                 {job?.createdBy?.email && (
@@ -829,7 +829,7 @@ export default function ProcessingDashboardModal({
           <Flex justifyContent="space-between" alignItems="center">
             <Typography variant="pi" textColor="neutral600">
               {job?.completedAt
-                ? `Finished at ${new Date(job.completedAt).toLocaleTimeString()}`
+                ? `Finished at ${new Date(job.completedAt).toLocaleTimeString(undefined, { timeZone: 'Asia/Kolkata' })}`
                 : isSubmitting
                 ? 'Processing live batch...'
                 : 'Status active'}

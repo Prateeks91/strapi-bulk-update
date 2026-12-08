@@ -42,6 +42,7 @@ import {
   buildEntriesQueryParams,
   buildCsvExportQueryParams,
 } from '../utils/deferredFilter';
+import { buildByteBoundedCsvChunks } from '../utils/csvChunking';
 
 interface CollectionModel {
   uid: string;
@@ -709,8 +710,11 @@ export default function CsvManagerTab() {
       const enrichedRecords = enrichCsvRowsWithLifecycle(originalRecordsSnapshot, currentEntries);
 
       const totalRows = enrichedRecords.length;
-      const CHUNK_SIZE = 100;
-      const totalChunks = Math.ceil(totalRows / CHUNK_SIZE);
+      const chunks = buildByteBoundedCsvChunks(enrichedRecords, {
+        maxBytes: 250 * 1024,
+        maxRows: 100,
+      });
+      const totalChunks = chunks.length;
 
       let liveCreated = 0;
       let liveUpdated = 0;
@@ -746,12 +750,12 @@ export default function CsvManagerTab() {
       for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
         if (activeBatchIdRef.current !== batchId) return;
 
-        const startIdx = chunkIdx * CHUNK_SIZE;
-        const endIdx = Math.min(startIdx + CHUNK_SIZE, totalRows);
-        const chunkRows = enrichedRecords.slice(startIdx, endIdx);
+        const chunk = chunks[chunkIdx];
+        const chunkRows = chunk.rows;
+        const startRowNumber = chunk.startRowNumber;
+        const endIdx = (startRowNumber - 2) + chunkRows.length;
         const isFirst = chunkIdx === 0;
         const isLast = chunkIdx === totalChunks - 1;
-        const startRowNumber = startIdx + 2;
 
         try {
           const res = await post('/bulk-updater/csv/import-chunk', {
@@ -942,7 +946,7 @@ export default function CsvManagerTab() {
     }
   };
 
-  // Pre-Flight Dry-Run: Non-destructive validation check before import execution
+  // Pre-Flight Dry-Run: Non-destructive validation check before import execution (byte-bounded chunking prevents HTTP 413)
   const handleRunPreflight = async () => {
     if (!permissions.canCsvPreFlightDryRun || !selectedUid || allParsedRecords.length === 0) return;
     try {
@@ -952,29 +956,51 @@ export default function CsvManagerTab() {
         currentEntries = await fetchAndEnrichEntries(selectedUid);
       }
       const enrichedRecords = enrichCsvRowsWithLifecycle(allParsedRecords, currentEntries);
-
-      const res = await post('/bulk-updater/csv/validate-preflight', {
-        uid: selectedUid,
-        rows: enrichedRecords,
-        mode: importMode,
-        ...(originalHeaders.length > 0 ? { originalHeaders } : {}),
+      const chunks = buildByteBoundedCsvChunks(enrichedRecords, {
+        maxBytes: 250 * 1024,
+        maxRows: 100,
       });
-      if (res.data && res.data.success) {
-        setPreflightReport(res.data);
-        if (res.data.hasErrors) {
+      const sessionId = `preflight_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+
+      let finalResData: any = null;
+      for (let chunkIdx = 0; chunkIdx < chunks.length; chunkIdx++) {
+        const chunk = chunks[chunkIdx];
+        const isFirst = chunkIdx === 0;
+        const isLast = chunkIdx === chunks.length - 1;
+        const res = await post('/bulk-updater/csv/validate-preflight-chunk', {
+          uid: selectedUid,
+          rows: chunk.rows,
+          sessionId,
+          chunkIndex: chunkIdx,
+          isFirstChunk: isFirst,
+          isLastChunk: isLast,
+          mode: importMode,
+          ...(isFirst && originalHeaders.length > 0 ? { originalHeaders } : {}),
+        });
+        if (!res.data || !res.data.success) {
+          throw new Error(res.data?.error || 'Failed running pre-flight validation');
+        }
+        if (isLast) {
+          finalResData = res.data;
+        }
+      }
+
+      if (finalResData && finalResData.success) {
+        setPreflightReport(finalResData);
+        if (finalResData.hasErrors) {
           toggleNotification({
             type: 'warning',
-            message: `Pre-flight validation: ${res.data.totalErrorCount} error(s) and ${res.data.totalWarningCount} warning(s) detected.`,
+            message: `Pre-flight validation: ${finalResData.totalErrorCount} error(s) and ${finalResData.totalWarningCount} warning(s) detected.`,
           });
-        } else if (res.data.hasWarnings) {
+        } else if (finalResData.hasWarnings) {
           toggleNotification({
             type: 'warning',
-            message: `Pre-flight validation passed with ${res.data.totalWarningCount} warning(s).`,
+            message: `Pre-flight validation passed with ${finalResData.totalWarningCount} warning(s).`,
           });
         } else {
           toggleNotification({
             type: 'success',
-            message: `Pre-flight validation passed! All ${res.data.validRows} rows are ready for import.`,
+            message: `Pre-flight validation passed! All ${finalResData.validRows} rows are ready for import.`,
           });
         }
       }
@@ -982,7 +1008,7 @@ export default function CsvManagerTab() {
       if (isAbortError(err)) return;
       toggleNotification({
         type: 'danger',
-        message: err.message || 'Failed running pre-flight validation',
+        message: err?.response?.data?.error || err.message || 'Failed running pre-flight validation',
       });
     } finally {
       setPreflightLoading(false);
@@ -1012,36 +1038,58 @@ export default function CsvManagerTab() {
         currentEntries = await fetchAndEnrichEntries(selectedUid);
       }
       const enrichedRecords = enrichCsvRowsWithLifecycle(allParsedRecords, currentEntries);
-
-      const res = await post('/bulk-updater/csv/submit-batch', {
-        uid: selectedUid,
-        rows: enrichedRecords,
-        executionMode,
-        makerNotes: makerNotesInput,
-        forceImmediate,
-        mode: importMode,
-        publish: publishOnImport,
-        publishStrategy,
-        unreviewedConsent,
-        unreviewedCount: preflightReport?.lifecycleStats?.unreviewedCount || 0,
+      const chunks = buildByteBoundedCsvChunks(enrichedRecords, {
+        maxBytes: 250 * 1024,
+        maxRows: 100,
       });
+      const sessionId = `submit_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+
+      let finalResData: any = null;
+      for (let chunkIdx = 0; chunkIdx < chunks.length; chunkIdx++) {
+        const chunk = chunks[chunkIdx];
+        const isFirst = chunkIdx === 0;
+        const isLast = chunkIdx === chunks.length - 1;
+        const res = await post('/bulk-updater/csv/submit-batch-chunk', {
+          uid: selectedUid,
+          rows: chunk.rows,
+          sessionId,
+          chunkIndex: chunkIdx,
+          isFirstChunk: isFirst,
+          isLastChunk: isLast,
+          executionMode,
+          makerNotes: makerNotesInput,
+          forceImmediate,
+          mode: importMode,
+          publish: publishOnImport,
+          publishStrategy,
+          unreviewedConsent,
+          unreviewedCount: preflightReport?.lifecycleStats?.unreviewedCount || 0,
+          ...(isFirst && originalHeaders.length > 0 ? { originalHeaders } : {}),
+        });
+        if (!res.data || !res.data.success) {
+          throw new Error(res.data?.error || 'Failed submitting CSV batch');
+        }
+        if (isLast) {
+          finalResData = res.data;
+        }
+      }
 
       setShowConfirmModal(false);
 
-      if (res.data && res.data.pending) {
+      if (finalResData && finalResData.pending) {
         setMakerNotesInput('');
         toggleNotification({
           type: 'success',
-          message: res.data.message || 'CSV batch submitted for Checker authorization.',
+          message: finalResData.message || 'CSV batch submitted for Checker authorization.',
         });
-      } else if (res.data && res.data.executeNow) {
+      } else if (finalResData && finalResData.executeNow) {
         await handleExecuteImport();
       }
     } catch (err: any) {
       if (isAbortError(err)) return;
       toggleNotification({
         type: 'danger',
-        message: err.message || 'Failed submitting CSV batch',
+        message: err?.response?.data?.error || err.message || 'Failed submitting CSV batch',
       });
     } finally {
       setSubmittingBatch(false);

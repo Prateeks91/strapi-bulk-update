@@ -1176,15 +1176,17 @@ export interface ExecutionWindowConfig {
   autoQueueDuringBusinessHours: boolean;
 }
 
+export const DEFAULT_PLUGIN_TIMEZONE = 'Asia/Kolkata';
+
 export function getSafeTimezone(timeZone?: string): string {
   if (!timeZone || typeof timeZone !== 'string') {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    return DEFAULT_PLUGIN_TIMEZONE;
   }
   try {
     Intl.DateTimeFormat(undefined, { timeZone: timeZone.trim() });
     return timeZone.trim();
   } catch {
-    return 'UTC';
+    return DEFAULT_PLUGIN_TIMEZONE;
   }
 }
 
@@ -1205,8 +1207,7 @@ export function getExecutionWindowConfig(strapi: Core.Strapi): ExecutionWindowCo
   const pluginConfig = strapi.config.get('plugin::bulk-updater.executionWindow') as Partial<ExecutionWindowConfig> | undefined;
   const configuredTz = pluginConfig?.timeZone ||
                        strapi.config.get('server.timeZone') ||
-                       Intl.DateTimeFormat().resolvedOptions().timeZone ||
-                       'UTC';
+                       DEFAULT_PLUGIN_TIMEZONE;
   const timeZone = getSafeTimezone(configuredTz);
 
   return {
@@ -2737,24 +2738,90 @@ async function executePublishBatchInternal(
   });
 }
 
+const ACTIVE_PENDING_BATCH_STATUSES = new Set(['pending_approval', 'queued_offpeak', 'approved']);
+
+function finalizeExecutedPendingBatch(batch: PendingBatch, result: any) {
+  batch.status = 'executed';
+  batch.executionResult = result;
+  pendingBatches.delete(batch.id);
+}
+
 async function executeBatchByPayload(
   strapi: Core.Strapi,
   batch: PendingBatch,
   currentUser: any
 ) {
-  if (batch.payload?.action === 'csv_import') {
-    const csvService = strapi.plugin('bulk-updater').service('csv');
-    return await csvService.executeCsvPendingBatch(
-      batch.payload.uid,
-      batch.payload.rows,
-      batch.id,
-      batch.payload.options,
-      currentUser
-    );
-  } else if (batch.payload?.action === 'publish') {
-    return await executePublishBatchInternal(strapi, batch.payload, currentUser, batch.id);
-  } else {
-    return await executeBatchInternal(strapi, batch.payload, currentUser, batch.id);
+  const existingJob = batchJobsMap.get(batch.id);
+  if (existingJob && existingJob.status !== 'processing') {
+    existingJob.status = 'processing';
+    existingJob.startedAt = new Date().toISOString();
+  }
+
+  try {
+    if (batch.payload?.action === 'csv_import') {
+      const csvService = strapi.plugin('bulk-updater').service('csv');
+      const result = await csvService.executeCsvPendingBatch(
+        batch.payload.uid,
+        batch.payload.rows,
+        batch.id,
+        batch.payload.options,
+        currentUser
+      );
+
+      if (existingJob) {
+        const stats = result?.stats || {};
+        const succeededCount = Number(stats.created || 0) + Number(stats.updated || 0);
+        const errorCount = Array.isArray(stats.errors)
+          ? stats.errors.length
+          : Number(stats.failed || 0);
+        const skippedCount = Number(stats.skipped || 0);
+        const totalTargets = Number(
+          stats.total ?? batch.summary?.totalTargets ?? batch.payload?.rows?.length ?? 0
+        );
+
+        existingJob.totalTargets = totalTargets;
+        existingJob.processedCount = totalTargets;
+        existingJob.updatedCount = succeededCount;
+        existingJob.skippedCount = skippedCount;
+        existingJob.failedCount = errorCount;
+        existingJob.completedAt = new Date().toISOString();
+        existingJob.isLive = succeededCount > 0;
+        existingJob.status =
+          errorCount === 0
+            ? 'successful'
+            : succeededCount > 0
+            ? 'partial_failure'
+            : 'failed';
+        existingJob.results = Array.isArray(stats.diffs)
+          ? stats.diffs.map((d: any) => ({
+              uid: d.uid,
+              collectionName: d.collectionName || d.uid,
+              documentId: d.documentId,
+              label: d.label || `Entry #${d.documentId}`,
+              attribute: d.attribute || '',
+              oldValue: d.oldValue,
+              newValue: d.newValue,
+              status: d.status === 'created' ? 'updated' : d.status || 'updated',
+              message: d.message || '',
+              isLive: d.status === 'updated' || d.status === 'created',
+            }))
+          : [];
+      }
+
+      return result;
+    } else if (batch.payload?.action === 'publish') {
+      return await executePublishBatchInternal(strapi, batch.payload, currentUser, batch.id);
+    } else {
+      return await executeBatchInternal(strapi, batch.payload, currentUser, batch.id);
+    }
+  } catch (err: any) {
+    const latestJob = batchJobsMap.get(batch.id);
+    if (latestJob && latestJob.status !== 'failed') {
+      latestJob.status = 'failed';
+      latestJob.error = formatErrorWithCause(err, 'Batch execution failed');
+      latestJob.completedAt = new Date().toISOString();
+    }
+    throw err;
   }
 }
 
@@ -2769,11 +2836,10 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
         const { isBusinessHours } = checkBusinessHours(config);
 
         for (const [id, batch] of pendingBatches.entries()) {
-          if (batch.status === 'queued_offpeak' && !isBusinessHours) {
+          if ((batch.status === 'queued_offpeak' || batch.status === 'approved') && !isBusinessHours) {
             strapi.log.info(`[bulk-updater] Executing off-peak queued batch: ${id}`);
             const result = await executeBatchByPayload(strapi, batch, batch.createdBy);
-            batch.status = 'executed';
-            batch.executionResult = result;
+            finalizeExecutedPendingBatch(batch, result);
           }
         }
       } catch (err) {
@@ -4485,9 +4551,11 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
     getPendingBatches() {
       const executionConfig = getExecutionWindowConfig(strapi);
       const windowStatus = checkBusinessHours(executionConfig);
-      const batches = Array.from(pendingBatches.values()).sort(
-        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-      );
+      const batches = Array.from(pendingBatches.values())
+        .filter((b) => ACTIVE_PENDING_BATCH_STATUSES.has(b.status))
+        .sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
 
       return {
         success: true,
@@ -4530,8 +4598,7 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
       if (options.executeImmediately || !isBusinessHours) {
         batch.status = 'approved';
         const result = await executeBatchByPayload(strapi, batch, checkerUser);
-        batch.status = 'executed';
-        batch.executionResult = result;
+        finalizeExecutedPendingBatch(batch, result);
         return {
           success: true,
           batchId,
@@ -4561,6 +4628,13 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
         throw new Error(`Pending batch ${batchId} not found.`);
       }
       batch.status = 'rejected';
+      pendingBatches.delete(batchId);
+      const existingJob = batchJobsMap.get(batchId);
+      if (existingJob) {
+        existingJob.status = 'failed';
+        existingJob.error = `Rejected by Checker: ${reason}`;
+        existingJob.completedAt = new Date().toISOString();
+      }
       batch.approval = {
         checkerUser: checkerUser
           ? {
@@ -4597,8 +4671,7 @@ export default ({ strapi }: { strapi: Core.Strapi }) => {
       }
 
       const result = await executeBatchByPayload(strapi, batch, currentUser);
-      batch.status = 'executed';
-      batch.executionResult = result;
+      finalizeExecutedPendingBatch(batch, result);
 
       return {
         success: true,

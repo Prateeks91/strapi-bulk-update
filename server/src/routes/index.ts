@@ -202,6 +202,30 @@ export default {
         },
       },
       {
+        method: 'GET',
+        path: '/audit/history/filter',
+        handler: 'audit.getFilteredHistory',
+        config: {
+          policies: requirePermissions([PERMISSIONS.auditView, PERMISSIONS.auditHistoryFilter], 'all'),
+        },
+      },
+      {
+        method: 'POST',
+        path: '/audit/history/delete-preview',
+        handler: 'audit.previewDeleteHistory',
+        config: {
+          policies: requirePermissions([PERMISSIONS.auditView, PERMISSIONS.auditHistoryDelete], 'all'),
+        },
+      },
+      {
+        method: 'POST',
+        path: '/audit/history/delete',
+        handler: 'audit.deleteHistory',
+        config: {
+          policies: requirePermissions([PERMISSIONS.auditView, PERMISSIONS.auditHistoryDelete], 'all'),
+        },
+      },
+      {
         method: 'POST',
         path: '/audit/:batchId/rollback',
         handler: 'audit.rollback',
@@ -315,8 +339,29 @@ export default {
       },
       {
         method: 'POST',
+        path: '/csv/validate-preflight-chunk',
+        handler: 'csv.validatePreflightChunk',
+        config: {
+          policies: requirePermissions(PERMISSIONS.csvPreFlightDryRun),
+        },
+      },
+      {
+        method: 'POST',
         path: '/csv/submit-batch',
         handler: 'csv.submitBatch',
+        config: {
+          policies: [
+            {
+              name: 'plugin::bulk-updater.hasPermissions',
+              config: CSV_SUBMIT_BATCH_POLICY_CONFIG,
+            },
+          ],
+        },
+      },
+      {
+        method: 'POST',
+        path: '/csv/submit-batch-chunk',
+        handler: 'csv.submitBatchChunk',
         config: {
           policies: [
             {

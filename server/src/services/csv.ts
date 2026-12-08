@@ -683,6 +683,17 @@ function recordFailedCsvRow(
 
 const csvImportSessions = new Map<string, CsvImportSession>();
 
+interface BufferedCsvRowSession {
+  sessionId: string;
+  uid: string;
+  createdAt: number;
+  rows: Array<Record<string, string>>;
+  originalHeaders?: string[];
+  receivedChunkIndexes: Set<number>;
+}
+
+const csvPayloadSessions = new Map<string, BufferedCsvRowSession>();
+
 function cleanupStaleSessions() {
   const oneHourAgo = Date.now() - 3600000;
   for (const [id, session] of csvImportSessions.entries()) {
@@ -690,6 +701,83 @@ function cleanupStaleSessions() {
       csvImportSessions.delete(id);
     }
   }
+  for (const [id, session] of csvPayloadSessions.entries()) {
+    if (session.createdAt < oneHourAgo) {
+      csvPayloadSessions.delete(id);
+    }
+  }
+}
+
+function bufferCsvChunkRows(
+  uid: string,
+  rows: Array<Record<string, string>>,
+  options: {
+    sessionId?: string;
+    chunkIndex?: number;
+    isFirstChunk?: boolean;
+    isLastChunk?: boolean;
+    originalHeaders?: string[];
+  }
+): {
+  sessionId: string;
+  isComplete: boolean;
+  allRows: Array<Record<string, string>>;
+  originalHeaders?: string[];
+  bufferedCount: number;
+} {
+  cleanupStaleSessions();
+
+  const sessionId =
+    options.sessionId || `csv_buf_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const isFirst = options.isFirstChunk === true || options.chunkIndex === 0;
+  const isLast = options.isLastChunk !== false && (options.isLastChunk === true || (!options.sessionId && isFirst));
+
+  let session = csvPayloadSessions.get(sessionId);
+  if (!session || isFirst) {
+    session = {
+      sessionId,
+      uid,
+      createdAt: Date.now(),
+      rows: [],
+      originalHeaders: Array.isArray(options.originalHeaders) ? options.originalHeaders : undefined,
+      receivedChunkIndexes: new Set<number>(),
+    };
+    csvPayloadSessions.set(sessionId, session);
+  } else {
+    if (session.uid !== uid) {
+      throw new Error(`Chunk session "${sessionId}" belongs to "${session.uid}", not "${uid}".`);
+    }
+    if (!session.originalHeaders && Array.isArray(options.originalHeaders)) {
+      session.originalHeaders = options.originalHeaders;
+    }
+  }
+
+  const chunkIdx = typeof options.chunkIndex === 'number' ? options.chunkIndex : session.receivedChunkIndexes.size;
+  if (!session.receivedChunkIndexes.has(chunkIdx)) {
+    session.receivedChunkIndexes.add(chunkIdx);
+    if (Array.isArray(rows) && rows.length > 0) {
+      session.rows.push(...rows);
+    }
+  }
+
+  if (!isLast) {
+    return {
+      sessionId,
+      isComplete: false,
+      allRows: [],
+      originalHeaders: session.originalHeaders,
+      bufferedCount: session.rows.length,
+    };
+  }
+
+  csvPayloadSessions.delete(sessionId);
+  return {
+    sessionId,
+    isComplete: true,
+    allRows: session.rows,
+    originalHeaders: session.originalHeaders,
+    bufferedCount: session.rows.length,
+  };
 }
 
 const SYSTEM_FIELD_KEYS = new Set([
@@ -2954,6 +3042,49 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
   },
 
   /**
+   * Byte-bounded chunked Pre-Flight validation accumulator.
+   * Prevents 413 Request Entity Too Large on large Full-Data CSV datasets while running
+   * identical schema, metadata, duplicate-header, lifecycle, and quota validation on completion.
+   */
+  async validatePreflightChunk(
+    uid: string,
+    rows: Array<Record<string, string>>,
+    options: {
+      sessionId?: string;
+      chunkIndex?: number;
+      isFirstChunk?: boolean;
+      isLastChunk?: boolean;
+      mode?: 'auto' | 'update' | 'create_or_override';
+      originalHeaders?: string[];
+    } = {}
+  ) {
+    const ct = strapi.contentTypes[uid];
+    if (!ct) {
+      throw new Error(`Content type ${uid} not found`);
+    }
+
+    const buffered = bufferCsvChunkRows(uid, rows || [], options);
+    if (!buffered.isComplete) {
+      return {
+        success: true,
+        sessionId: buffered.sessionId,
+        isFinished: false,
+        bufferedRows: buffered.bufferedCount,
+      };
+    }
+
+    const result = await this.validatePreflight(uid, buffered.allRows, {
+      mode: options.mode,
+      originalHeaders: buffered.originalHeaders,
+    });
+    return {
+      ...result,
+      sessionId: buffered.sessionId,
+      isFinished: true,
+    };
+  },
+
+  /**
    * Previews CSV batch changes item-by-item without mutating the database.
    * Compares proposed CSV rows against existing documents to compute exact diffs for Maker-Checker review.
    */
@@ -3234,6 +3365,7 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
       publishStrategy?: 'safe' | 'all';
       unreviewedConsent?: boolean;
       unreviewedCount?: number;
+      originalHeaders?: string[];
       user?: any;
     } = {}
   ) {
@@ -3286,6 +3418,7 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
             publish,
             publishStrategy,
             unreviewedConsent,
+            ...(options.originalHeaders ? { originalHeaders: options.originalHeaders } : {}),
             user,
           },
           attribute: `CSV Import: ${collectionDisplayName}`,
@@ -3369,6 +3502,7 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
             publish,
             publishStrategy,
             unreviewedConsent,
+            ...(options.originalHeaders ? { originalHeaders: options.originalHeaders } : {}),
             user,
           },
           attribute: `CSV Import: ${collectionDisplayName}`,
@@ -3455,6 +3589,7 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
             publish,
             publishStrategy,
             unreviewedConsent,
+            ...(options.originalHeaders ? { originalHeaders: options.originalHeaders } : {}),
             user,
           },
           attribute: `CSV Import: ${collectionDisplayName}`,
@@ -3523,6 +3658,56 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
       success: true,
       pending: false,
       executeNow: true,
+    };
+  },
+
+  /**
+   * Byte-bounded chunked Maker-Checker / Off-Peak CSV batch submission.
+   * Accumulates bounded chunks into one consolidated PendingBatch on `isLastChunk`.
+   */
+  async submitBatchChunk(
+    uid: string,
+    rows: Array<Record<string, string>>,
+    options: {
+      sessionId?: string;
+      chunkIndex?: number;
+      isFirstChunk?: boolean;
+      isLastChunk?: boolean;
+      executionMode?: 'immediate' | 'queue_offpeak' | 'maker_checker';
+      makerNotes?: string;
+      forceImmediate?: boolean;
+      mode?: 'auto' | 'update' | 'create_or_override';
+      publish?: boolean;
+      publishStrategy?: 'safe' | 'all';
+      unreviewedConsent?: boolean;
+      unreviewedCount?: number;
+      originalHeaders?: string[];
+      user?: any;
+    } = {}
+  ) {
+    const ct = strapi.contentTypes[uid];
+    if (!ct) {
+      throw new Error(`Content type ${uid} not found`);
+    }
+
+    const buffered = bufferCsvChunkRows(uid, rows || [], options);
+    if (!buffered.isComplete) {
+      return {
+        success: true,
+        sessionId: buffered.sessionId,
+        isFinished: false,
+        bufferedRows: buffered.bufferedCount,
+      };
+    }
+
+    const result = await this.submitBatch(uid, buffered.allRows, {
+      ...options,
+      originalHeaders: buffered.originalHeaders || options.originalHeaders,
+    });
+    return {
+      ...result,
+      sessionId: buffered.sessionId,
+      isFinished: true,
     };
   },
 });

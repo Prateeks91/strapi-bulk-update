@@ -28,6 +28,20 @@ import CsvManagerTab from './CsvManagerTab';
 import ProcessingDashboardModal from '../components/ProcessingDashboardModal';
 import BulkUpdatePreviewModal from '../components/BulkUpdatePreviewModal';
 import CheckerReviewModal from '../components/CheckerReviewModal';
+import {
+  AuditPeriodSelectorModal,
+  AuditDeleteConfirmationModal,
+  AuditDeleteRecordsPreviewModal,
+  type DeleteConfirmationPreview,
+  type AuditDeletePreviewRecord,
+  type AuditDeleteRecordsPagination,
+} from '../components/AuditHistoryModals';
+import {
+  type AppliedAuditFilter,
+  DEFAULT_PLUGIN_TIMEZONE,
+  getPeriodDisplayLabel,
+  formatIsoInTimezone,
+} from '../utils/auditPeriod';
 import { GridCellEditor, ComponentOccurrencesDrawer } from '../components/GridCellEditor';
 import {
   AttributeMetaRich,
@@ -1315,11 +1329,45 @@ const BulkUpdater: React.FC = () => {
   };
 
   // Audit state
+  const AUDIT_PAGE_SIZE = 20;
   const [auditHistory, setAuditHistory] = useState<AuditRecord[]>([]);
   const [auditLoading, setAuditLoading] = useState<boolean>(false);
   const [rollingBackBatchId, setRollingBackBatchId] = useState<string | null>(null);
   const [expandedDiffBatchId, setExpandedDiffBatchId] = useState<string | null>(null);
   const [auditNotice, setAuditNotice] = useState<string | null>(null);
+  const [appliedAuditFilter, setAppliedAuditFilter] = useState<AppliedAuditFilter>({
+    period: 'last_24_hours',
+  });
+  const appliedAuditFilterRef = useRef<AppliedAuditFilter>({ period: 'last_24_hours' });
+  const [auditFilterMeta, setAuditFilterMeta] = useState<{
+    period?: string;
+    startDate?: string;
+    endDate?: string;
+    timeZone?: string;
+  } | null>(null);
+  const [auditPage, setAuditPage] = useState<number>(1);
+  const [showViewHistoryModal, setShowViewHistoryModal] = useState<boolean>(false);
+  const [showDeleteHistoryModal, setShowDeleteHistoryModal] = useState<boolean>(false);
+  const [deletePreviewLoading, setDeletePreviewLoading] = useState<boolean>(false);
+  const [deletingHistory, setDeletingHistory] = useState<boolean>(false);
+  const [deleteConfirmationPreview, setDeleteConfirmationPreview] =
+    useState<DeleteConfirmationPreview | null>(null);
+  const [showDeleteRecordsPreview, setShowDeleteRecordsPreview] = useState<boolean>(false);
+  const [deleteRecordsPreviewLoading, setDeleteRecordsPreviewLoading] = useState<boolean>(false);
+  const [deleteRecordsPreviewError, setDeleteRecordsPreviewError] = useState<string | null>(null);
+  const [deleteRecordsPreviewList, setDeleteRecordsPreviewList] = useState<
+    AuditDeletePreviewRecord[]
+  >([]);
+  const [deleteRecordsPreviewPagination, setDeleteRecordsPreviewPagination] =
+    useState<AuditDeleteRecordsPagination | null>(null);
+
+  const authoritativeAuditTz = useMemo(
+    () =>
+      executionWindow?.timeZone ||
+      auditFilterMeta?.timeZone ||
+      DEFAULT_PLUGIN_TIMEZONE,
+    [executionWindow?.timeZone, auditFilterMeta?.timeZone]
+  );
 
   const sortedAuditHistory = useMemo(() => {
     return [...auditHistory].sort((a, b) => {
@@ -1332,6 +1380,13 @@ const BulkUpdater: React.FC = () => {
       return String(b.id || b.batchId || '').localeCompare(String(a.id || a.batchId || ''));
     });
   }, [auditHistory]);
+
+  const auditTotalPages = Math.max(1, Math.ceil(sortedAuditHistory.length / AUDIT_PAGE_SIZE));
+  const paginatedAuditHistory = useMemo(() => {
+    const safePage = Math.min(Math.max(1, auditPage), auditTotalPages);
+    const startIdx = (safePage - 1) * AUDIT_PAGE_SIZE;
+    return sortedAuditHistory.slice(startIdx, startIdx + AUDIT_PAGE_SIZE);
+  }, [sortedAuditHistory, auditPage, auditTotalPages]);
 
   const latestCompletedBatch = sortedAuditHistory.length > 0 ? sortedAuditHistory[0] : null;
   const latestActiveBatch = latestCompletedBatch && !latestCompletedBatch.isRolledBack ? latestCompletedBatch : null;
@@ -1571,13 +1626,28 @@ const BulkUpdater: React.FC = () => {
     }
   };
 
-  const fetchAuditHistory = async () => {
+  const fetchAuditHistory = async (overrideFilter?: AppliedAuditFilter) => {
+    if (!permissions.canAuditView) return;
     try {
       setAuditLoading(true);
-      const res = await get('/bulk-updater/audit/history');
+      const activeFilter = overrideFilter ?? appliedAuditFilterRef.current;
+      let endpoint = '/bulk-updater/audit/history';
+      if (permissions.canAuditHistoryFilter) {
+        const params = new URLSearchParams();
+        params.set('period', activeFilter?.period || 'last_24_hours');
+        if (activeFilter?.period === 'custom' && activeFilter.startDate && activeFilter.endDate) {
+          params.set('startDate', activeFilter.startDate);
+          params.set('endDate', activeFilter.endDate);
+        }
+        endpoint = `/bulk-updater/audit/history/filter?${params.toString()}`;
+      }
+
+      const res = await get(endpoint);
       if (res.data) {
         if (res.data.enabled) {
           setAuditHistory(res.data.history || []);
+          setAuditFilterMeta(res.data.filterMeta || null);
+          setAuditPage(1);
           setAuditNotice(null);
         } else {
           setAuditHistory([]);
@@ -1589,7 +1659,11 @@ const BulkUpdater: React.FC = () => {
       if (!isAbortError(err) && !is403) {
         toggleNotification({
           type: 'danger',
-          message: err?.message || 'Failed to fetch audit history.',
+          message:
+            err?.response?.data?.error?.message ||
+            err?.response?.data?.error ||
+            err?.message ||
+            'Failed to fetch audit history.',
         });
       }
     } finally {
@@ -1646,6 +1720,7 @@ const BulkUpdater: React.FC = () => {
     canAnyCsvAccess,
     permissions.canValidationView,
     permissions.canAuditView,
+    permissions.canAuditHistoryFilter,
     permissions.canApprovalView,
   ]);
 
@@ -1654,7 +1729,7 @@ const BulkUpdater: React.FC = () => {
       if (permissions.canAuditView) fetchAuditHistory();
       if (permissions.canApprovalView) fetchPendingBatches();
     }
-  }, [activeTab, permissions.canAuditView, permissions.canApprovalView]);
+  }, [activeTab, permissions.canAuditView, permissions.canAuditHistoryFilter, permissions.canApprovalView]);
 
   // Explicit Search trigger: executes API call only when user clicks Search (or presses Enter)
   const handleApplySearch = () => {
@@ -3220,6 +3295,150 @@ const BulkUpdater: React.FC = () => {
   };
 
   const totalSelectedCount = Object.values(selectedEntries).filter(Boolean).length;
+
+  const handleApplyViewHistoryFilter = async (payload: AppliedAuditFilter) => {
+    if (!permissions.canAuditHistoryFilter || auditLoading) return;
+    appliedAuditFilterRef.current = payload;
+    setAppliedAuditFilter(payload);
+    setShowViewHistoryModal(false);
+    setExpandedDiffBatchId(null);
+    await fetchAuditHistory(payload);
+  };
+
+  const handlePreviewDeleteHistory = async (payload: AppliedAuditFilter) => {
+    if (!permissions.canAuditHistoryDelete || deletePreviewLoading || deletingHistory) return;
+    try {
+      setDeletePreviewLoading(true);
+      const res = await post('/bulk-updater/audit/history/delete-preview', payload);
+      if (res.data?.success) {
+        setShowDeleteHistoryModal(false);
+        if (!res.data.eligibleCount || res.data.eligibleCount === 0) {
+          const protectedNote =
+            res.data.protectedCount > 0
+              ? ` (${res.data.protectedCount} active/pending operation(s) excluded for safety.)`
+              : '';
+          toggleNotification({
+            type: 'info',
+            message: `No eligible audit history records match the selected period.${protectedNote}`,
+          });
+          return;
+        }
+        resetDeleteRecordsPreview();
+        setDeleteConfirmationPreview(res.data);
+      } else {
+        toggleNotification({
+          type: 'danger',
+          message: res.data?.error || 'Failed to preview audit history deletion.',
+        });
+      }
+    } catch (err: any) {
+      toggleNotification({
+        type: 'danger',
+        message:
+          err?.response?.data?.error?.message ||
+          err?.response?.data?.error ||
+          err?.message ||
+          'Failed to preview audit history deletion.',
+      });
+    } finally {
+      setDeletePreviewLoading(false);
+    }
+  };
+
+  const fetchDeleteRecordsPreviewPage = async (targetPage = 1) => {
+    if (!deleteConfirmationPreview || !permissions.canAuditHistoryDelete || deletingHistory) return;
+    try {
+      setDeleteRecordsPreviewLoading(true);
+      setDeleteRecordsPreviewError(null);
+      setShowDeleteRecordsPreview(true);
+      const res = await post('/bulk-updater/audit/history/delete-preview', {
+        period: deleteConfirmationPreview.period,
+        startDate: deleteConfirmationPreview.startDate,
+        endDate: deleteConfirmationPreview.endDate,
+        includeRecords: true,
+        page: targetPage,
+        pageSize: 10,
+      });
+
+      if (res.data?.success) {
+        setDeleteRecordsPreviewList(Array.isArray(res.data.records) ? res.data.records : []);
+        setDeleteRecordsPreviewPagination(res.data.pagination || null);
+      } else {
+        setDeleteRecordsPreviewError(res.data?.error || 'Failed to preview audit records.');
+      }
+    } catch (err: any) {
+      setDeleteRecordsPreviewError(
+        err?.response?.data?.error?.message ||
+          err?.response?.data?.error ||
+          err?.message ||
+          'Failed to preview audit records.'
+      );
+    } finally {
+      setDeleteRecordsPreviewLoading(false);
+    }
+  };
+
+  const resetDeleteRecordsPreview = () => {
+    setShowDeleteRecordsPreview(false);
+    setDeleteRecordsPreviewList([]);
+    setDeleteRecordsPreviewPagination(null);
+    setDeleteRecordsPreviewError(null);
+  };
+
+  const handleConfirmDeleteHistory = async () => {
+    if (!deleteConfirmationPreview || deletingHistory || !permissions.canAuditHistoryDelete) return;
+    try {
+      setDeletingHistory(true);
+      const res = await post('/bulk-updater/audit/history/delete', {
+        period: deleteConfirmationPreview.period,
+        startDate: deleteConfirmationPreview.startDate,
+        endDate: deleteConfirmationPreview.endDate,
+      });
+
+      if (res.data?.success) {
+        const deletedCount = Number(res.data.deletedCount || 0);
+        const protectedCount = Number(res.data.protectedCount || 0);
+        setDeleteConfirmationPreview(null);
+        resetDeleteRecordsPreview();
+        setExpandedDiffBatchId(null);
+
+        if (deletedCount > 0) {
+          const protectedNote =
+            protectedCount > 0 ? ` (${protectedCount} active record(s) protected.)` : '';
+          toggleNotification({
+            type: 'success',
+            message: `Successfully deleted ${deletedCount} audit records.${protectedNote}`,
+          });
+        } else {
+          toggleNotification({
+            type: 'info',
+            message:
+              protectedCount > 0
+                ? `No audit records were deleted because ${protectedCount} matching record(s) belong to active operations.`
+                : 'No matching audit history records were found to delete.',
+          });
+        }
+
+        await fetchAuditHistory();
+      } else {
+        toggleNotification({
+          type: 'danger',
+          message: res.data?.error || 'Failed to delete audit history.',
+        });
+      }
+    } catch (err: any) {
+      toggleNotification({
+        type: 'danger',
+        message:
+          err?.response?.data?.error?.message ||
+          err?.response?.data?.error ||
+          err?.message ||
+          'Failed to delete audit history.',
+      });
+    } finally {
+      setDeletingHistory(false);
+    }
+  };
   const rootRef = React.useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -5122,7 +5341,7 @@ const BulkUpdater: React.FC = () => {
                         <Td>
                           <Typography fontWeight="bold">{batch.id}</Typography>
                           <Typography variant="pi" textColor="neutral600" display="block">
-                            {new Date(batch.createdAt).toLocaleString()}
+                            {new Date(batch.createdAt).toLocaleString(undefined, { timeZone: authoritativeAuditTz })}
                           </Typography>
                         </Td>
                         <Td>
@@ -5265,52 +5484,96 @@ const BulkUpdater: React.FC = () => {
           </Box>
           )}
 
-          {auditNotice && (
-            <Alert variant="warning" title="Audit Configuration Status" marginBottom={4}>
-              {auditNotice}
-            </Alert>
-          )}
+          {permissions.canAuditView && (
+            <Box>
+              <Flex justifyContent="space-between" alignItems="center" wrap="wrap" gap={3} marginBottom={4}>
+                <Flex gap={2} alignItems="center" wrap="wrap">
+                  <Typography variant="epsilon" fontWeight="bold">
+                    History Trail
+                  </Typography>
+                  {permissions.canAuditHistoryFilter && (
+                    <Badge backgroundColor="primary100" textColor="primary700">
+                      {appliedAuditFilter.period === 'custom' && appliedAuditFilter.startDate && appliedAuditFilter.endDate
+                        ? `${formatIsoInTimezone(appliedAuditFilter.startDate, authoritativeAuditTz)} – ${formatIsoInTimezone(appliedAuditFilter.endDate, authoritativeAuditTz)}`
+                        : getPeriodDisplayLabel(appliedAuditFilter.period)}
+                    </Badge>
+                  )}
+                </Flex>
+                <Flex gap={2} alignItems="center">
+                  {permissions.canAuditHistoryFilter && (
+                    <Button
+                      variant="secondary"
+                      size="S"
+                      onClick={() => setShowViewHistoryModal(true)}
+                      disabled={auditLoading}
+                    >
+                      View History
+                    </Button>
+                  )}
+                  {permissions.canAuditHistoryDelete && (
+                    <Button
+                      variant="danger-light"
+                      size="S"
+                      loading={deletePreviewLoading}
+                      disabled={deletePreviewLoading || deletingHistory}
+                      onClick={() => setShowDeleteHistoryModal(true)}
+                    >
+                      Delete History
+                    </Button>
+                  )}
+                </Flex>
+              </Flex>
 
-          {auditHistory.length === 0 && !auditLoading && (
-            <Box padding={8} background="neutral100" hasRadius style={{ textAlign: 'center' }}>
-              <Typography variant="beta" textColor="neutral600">
-                No batch operations recorded in the audit trail yet.
-              </Typography>
-              <Typography variant="pi" textColor="neutral500" display="block" marginTop={2}>
-                When you execute a bulk update in the editor, its transactional diff will be logged here.
-              </Typography>
-            </Box>
-          )}
+              {auditNotice && (
+                <Alert variant="warning" title="Audit Configuration Status" marginBottom={4}>
+                  {auditNotice}
+                </Alert>
+              )}
 
-          {permissions.canAuditView && sortedAuditHistory.length > 0 && (
-            <Box className="bulk-updater-table-container" style={{ width: '100%', maxWidth: '100%', minWidth: 0, overflowX: 'auto' }}>
-              <Table colCount={6} rowCount={sortedAuditHistory.length + 1} style={{ width: '100%' }}>
-                <Thead>
-                  <Tr>
-                    <Th style={{ minWidth: 140 }}>
-                      <Typography variant="sigma">Date &amp; Time</Typography>
-                    </Th>
-                    <Th style={{ minWidth: 130 }}>
-                      <Typography variant="sigma">Performed By</Typography>
-                    </Th>
-                    <Th style={{ minWidth: 160 }}>
-                      <Typography variant="sigma">Attribute &amp; Value</Typography>
-                    </Th>
-                    <Th style={{ minWidth: 90 }}>
-                      <Typography variant="sigma">Impact</Typography>
-                    </Th>
-                    <Th style={{ minWidth: 120 }}>
-                      <Typography variant="sigma">Status</Typography>
-                    </Th>
-                    <Th style={{ minWidth: 160, textAlign: 'right' }}>
-                      <Typography variant="sigma">Actions</Typography>
-                    </Th>
-                  </Tr>
-                </Thead>
-                <Tbody>
-                  {sortedAuditHistory.map((rec) => {
+              {sortedAuditHistory.length === 0 && !auditLoading && (
+                <Box padding={8} background="neutral100" hasRadius style={{ textAlign: 'center' }}>
+                  <Typography variant="beta" textColor="neutral600">
+                    {permissions.canAuditHistoryFilter
+                      ? 'No history available for the selected period.'
+                      : 'No batch operations recorded in the audit trail yet.'}
+                  </Typography>
+                  <Typography variant="pi" textColor="neutral500" display="block" marginTop={2}>
+                    {permissions.canAuditHistoryFilter
+                      ? 'Select a wider date range via View History or execute a new bulk update.'
+                      : 'When you execute a bulk update in the editor, its transactional diff will be logged here.'}
+                  </Typography>
+                </Box>
+              )}
+
+              {sortedAuditHistory.length > 0 && (
+                <Box className="bulk-updater-table-container" style={{ width: '100%', maxWidth: '100%', minWidth: 0, overflowX: 'auto' }}>
+                  <Table colCount={6} rowCount={paginatedAuditHistory.length + 1} style={{ width: '100%' }}>
+                    <Thead>
+                      <Tr>
+                        <Th style={{ minWidth: 140 }}>
+                          <Typography variant="sigma">Date &amp; Time</Typography>
+                        </Th>
+                        <Th style={{ minWidth: 130 }}>
+                          <Typography variant="sigma">Performed By</Typography>
+                        </Th>
+                        <Th style={{ minWidth: 160 }}>
+                          <Typography variant="sigma">Attribute &amp; Value</Typography>
+                        </Th>
+                        <Th style={{ minWidth: 90 }}>
+                          <Typography variant="sigma">Impact</Typography>
+                        </Th>
+                        <Th style={{ minWidth: 120 }}>
+                          <Typography variant="sigma">Status</Typography>
+                        </Th>
+                        <Th style={{ minWidth: 160, textAlign: 'right' }}>
+                          <Typography variant="sigma">Actions</Typography>
+                        </Th>
+                      </Tr>
+                    </Thead>
+                    <Tbody>
+                      {paginatedAuditHistory.map((rec) => {
                     const isExpanded = expandedDiffBatchId === rec.batchId;
-                    const dateStr = new Date(rec.executedAt).toLocaleString();
+                    const dateStr = new Date(rec.executedAt).toLocaleString(undefined, { timeZone: authoritativeAuditTz });
                     const canRollbackRow = Boolean(
                       rec.isRollbackEligible ??
                         (!rec.isRolledBack &&
@@ -5412,7 +5675,7 @@ const BulkUpdater: React.FC = () => {
                                 </Badge>
                                 {rec.rolledBackAt && (
                                   <Typography variant="pi" textColor="neutral500" display="block" style={{ wordBreak: 'break-word', marginTop: 2 }}>
-                                    {new Date(rec.rolledBackAt).toLocaleTimeString()} by {rec.rolledBackBy || 'Admin'}
+                                    {new Date(rec.rolledBackAt).toLocaleTimeString(undefined, { timeZone: authoritativeAuditTz })} by {rec.rolledBackBy || 'Admin'}
                                   </Typography>
                                 )}
                               </Box>
@@ -5564,6 +5827,33 @@ const BulkUpdater: React.FC = () => {
                   })}
                 </Tbody>
               </Table>
+              {auditTotalPages > 1 && (
+                <Flex justifyContent="space-between" alignItems="center" marginTop={4}>
+                  <Typography variant="pi" textColor="neutral600">
+                    Page {auditPage} of {auditTotalPages} ({sortedAuditHistory.length} records)
+                  </Typography>
+                  <Flex gap={2}>
+                    <Button
+                      variant="tertiary"
+                      size="S"
+                      disabled={auditPage <= 1}
+                      onClick={() => setAuditPage((p) => Math.max(1, p - 1))}
+                    >
+                      Previous
+                    </Button>
+                    <Button
+                      variant="tertiary"
+                      size="S"
+                      disabled={auditPage >= auditTotalPages}
+                      onClick={() => setAuditPage((p) => Math.min(auditTotalPages, p + 1))}
+                    >
+                      Next
+                    </Button>
+                  </Flex>
+                </Flex>
+              )}
+            </Box>
+              )}
             </Box>
           )}
         </Box>
@@ -6347,6 +6637,56 @@ const BulkUpdater: React.FC = () => {
         onReject={handleRejectBatch}
         approving={Boolean(inspectingPendingBatch && approvingBatchId === inspectingPendingBatch.id)}
         rejecting={Boolean(inspectingPendingBatch && rejectingBatchId === inspectingPendingBatch.id)}
+      />
+
+      {/* View History Filter Modal */}
+      <AuditPeriodSelectorModal
+        isOpen={showViewHistoryModal}
+        mode="filter"
+        timeZone={authoritativeAuditTz}
+        initialPeriod={appliedAuditFilter.period}
+        loading={auditLoading}
+        onClose={() => setShowViewHistoryModal(false)}
+        onSubmit={handleApplyViewHistoryFilter}
+      />
+
+      {/* Delete History Period Selector Modal */}
+      <AuditPeriodSelectorModal
+        isOpen={showDeleteHistoryModal}
+        mode="delete"
+        timeZone={authoritativeAuditTz}
+        initialPeriod="last_24_hours"
+        loading={deletePreviewLoading}
+        onClose={() => setShowDeleteHistoryModal(false)}
+        onSubmit={handlePreviewDeleteHistory}
+      />
+
+      {/* Permanent Delete History Confirmation Modal */}
+      <AuditDeleteConfirmationModal
+        preview={deleteConfirmationPreview}
+        deleting={deletingHistory}
+        canPreview={permissions.canAuditHistoryDelete}
+        previewLoading={deleteRecordsPreviewLoading}
+        onCancel={() => {
+          if (!deletingHistory) {
+            setDeleteConfirmationPreview(null);
+            resetDeleteRecordsPreview();
+          }
+        }}
+        onPreview={() => fetchDeleteRecordsPreviewPage(1)}
+        onConfirm={handleConfirmDeleteHistory}
+      />
+
+      {/* Read-Only Preview of Matching Audit Records Before Deletion */}
+      <AuditDeleteRecordsPreviewModal
+        isOpen={showDeleteRecordsPreview}
+        confirmationPreview={deleteConfirmationPreview}
+        records={deleteRecordsPreviewList}
+        pagination={deleteRecordsPreviewPagination}
+        loading={deleteRecordsPreviewLoading}
+        error={deleteRecordsPreviewError}
+        onPageChange={(nextPage) => fetchDeleteRecordsPreviewPage(nextPage)}
+        onClose={() => setShowDeleteRecordsPreview(false)}
       />
     </Box>
   );

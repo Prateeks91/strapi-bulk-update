@@ -15,7 +15,7 @@ import { BULK_UPDATER_PERMISSION_ACTIONS, PERMISSIONS } from './constants/permis
 
 export * from './services/csv/index';
 export { extractHeadingsFromRichText, validateEntityQuotas, deepMergeEntities, normalizeRuleQuotas } from './services/validation-rules';
-export { sortAuditRecordsDesc, withRollbackLock } from './services/audit';
+export { sortAuditRecordsDesc, withRollbackLock, resolveAndValidateAuditPeriod } from './services/audit';
 export { buildCollectionQueryFilters, getAllNestedValues, clearStaticSchemaCache } from './services/bulk-updater';
 export { PERMISSIONS, BULK_UPDATER_PERMISSION_ACTIONS } from './constants/permissions';
 export {

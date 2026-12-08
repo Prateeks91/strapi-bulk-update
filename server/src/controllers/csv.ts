@@ -250,6 +250,40 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
     }
   },
 
+  async validatePreflightChunk(ctx: any) {
+    try {
+      if (!ensureCsvAuthorized(ctx, { actions: [PERMISSIONS.csvPreFlightDryRun] }, strapi)) {
+        return;
+      }
+      const { uid, rows, sessionId, chunkIndex, isFirstChunk, isLastChunk, mode, originalHeaders } = ctx.request.body;
+      if (!uid) {
+        ctx.status = 400;
+        ctx.body = { success: false, error: 'Target collection UID is required.' };
+        return;
+      }
+      if (!Array.isArray(rows)) {
+        ctx.status = 400;
+        ctx.body = { success: false, error: 'Rows array is required.' };
+        return;
+      }
+
+      const csvService = strapi.plugin('bulk-updater').service('csv');
+      const result = await csvService.validatePreflightChunk(uid, rows, {
+        sessionId: sessionId ? String(sessionId) : undefined,
+        chunkIndex: typeof chunkIndex === 'number' ? chunkIndex : undefined,
+        isFirstChunk: Boolean(isFirstChunk),
+        isLastChunk: Boolean(isLastChunk),
+        mode: mode === 'update' ? 'update' : mode === 'create_or_override' ? 'create_or_override' : 'auto',
+        originalHeaders: Array.isArray(originalHeaders) ? originalHeaders.map(String) : undefined,
+      });
+
+      ctx.body = result;
+    } catch (err: any) {
+      ctx.status = 500;
+      ctx.body = { success: false, error: err.message };
+    }
+  },
+
   async submitBatch(ctx: any) {
     try {
       if (!ensureCsvAuthorized(ctx, CSV_SUBMIT_BATCH_POLICY_CONFIG, strapi)) {
@@ -284,6 +318,66 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
     } catch (err: any) {
       const formatted = formatErrorWithCause(err, 'CSV batch submission failed');
       strapi.log?.error?.(`[bulk-updater] POST /csv/submit-batch error: ${formatted}`);
+      ctx.status = isFetchFailedError(err) ? 502 : 500;
+      ctx.body = { success: false, error: formatted };
+    }
+  },
+
+  async submitBatchChunk(ctx: any) {
+    try {
+      if (!ensureCsvAuthorized(ctx, CSV_SUBMIT_BATCH_POLICY_CONFIG, strapi)) {
+        return;
+      }
+      const {
+        uid,
+        rows,
+        sessionId,
+        chunkIndex,
+        isFirstChunk,
+        isLastChunk,
+        executionMode,
+        makerNotes,
+        forceImmediate,
+        mode,
+        publish,
+        publishStrategy,
+        unreviewedConsent,
+        unreviewedCount,
+        originalHeaders,
+      } = ctx.request.body;
+      if (!uid) {
+        ctx.status = 400;
+        ctx.body = { success: false, error: 'Target collection UID is required.' };
+        return;
+      }
+      if (!Array.isArray(rows)) {
+        ctx.status = 400;
+        ctx.body = { success: false, error: 'Rows array is required.' };
+        return;
+      }
+
+      const csvService = strapi.plugin('bulk-updater').service('csv');
+      const result = await csvService.submitBatchChunk(uid, rows, {
+        sessionId: sessionId ? String(sessionId) : undefined,
+        chunkIndex: typeof chunkIndex === 'number' ? chunkIndex : undefined,
+        isFirstChunk: Boolean(isFirstChunk),
+        isLastChunk: Boolean(isLastChunk),
+        executionMode,
+        makerNotes,
+        forceImmediate: Boolean(forceImmediate),
+        mode: mode === 'update' ? 'update' : mode === 'create_or_override' ? 'create_or_override' : 'auto',
+        publish: publish !== false,
+        publishStrategy: publishStrategy === 'all' ? 'all' : 'safe',
+        unreviewedConsent: Boolean(unreviewedConsent),
+        unreviewedCount: typeof unreviewedCount === 'number' ? unreviewedCount : 0,
+        originalHeaders: Array.isArray(originalHeaders) ? originalHeaders.map(String) : undefined,
+        user: ctx.state.user,
+      });
+
+      ctx.body = result;
+    } catch (err: any) {
+      const formatted = formatErrorWithCause(err, 'CSV chunk batch submission failed');
+      strapi.log?.error?.(`[bulk-updater] POST /csv/submit-batch-chunk error: ${formatted}`);
       ctx.status = isFetchFailedError(err) ? 502 : 500;
       ctx.body = { success: false, error: formatted };
     }

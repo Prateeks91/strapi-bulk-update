@@ -5,6 +5,8 @@ import {
   buildDeepPopulate,
   parseDynamicZonePath,
   isDeepComponentField,
+  getExecutionWindowConfig,
+  DEFAULT_PLUGIN_TIMEZONE,
 } from './bulk-updater';
 import { applyOccurrenceUpdatesToDocument } from './bulk-updater/grid-occurrences';
 import { runInRollbackContext } from './error-utils';
@@ -206,6 +208,318 @@ function validateRollbackCandidate(
   }
 
   return { targetRecord, overlap };
+}
+
+export type AuditHistoryPeriod = 'last_24_hours' | 'last_week' | 'last_month' | 'custom';
+
+export interface ResolvedAuditPeriod {
+  period: AuditHistoryPeriod;
+  startMs: number;
+  endMs: number;
+  startDate: string;
+  endDate: string;
+  timeZone: string;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_AUDIT_RANGE_MS = 365 * DAY_MS;
+const ACTIVE_RUNTIME_BATCH_STATUSES = new Set([
+  'pending_approval',
+  'queued_offpeak',
+  'processing',
+  'running',
+  'executing',
+]);
+
+/**
+ * Resolves and strictly validates audit date-period parameters against the authoritative server clock.
+ */
+export function resolveAndValidateAuditPeriod(input: {
+  period?: any;
+  startDate?: any;
+  endDate?: any;
+  nowMs?: number;
+  timeZone?: string;
+}): ResolvedAuditPeriod {
+  const period = String(input?.period || '').trim() as AuditHistoryPeriod;
+  const nowMs =
+    typeof input?.nowMs === 'number' && Number.isFinite(input.nowMs) ? input.nowMs : Date.now();
+  const timeZone = input?.timeZone || DEFAULT_PLUGIN_TIMEZONE;
+
+  if (period === 'last_24_hours') {
+    const startMs = nowMs - DAY_MS;
+    return {
+      period,
+      startMs,
+      endMs: nowMs,
+      startDate: new Date(startMs).toISOString(),
+      endDate: new Date(nowMs).toISOString(),
+      timeZone,
+    };
+  }
+  if (period === 'last_week') {
+    const startMs = nowMs - 7 * DAY_MS;
+    return {
+      period,
+      startMs,
+      endMs: nowMs,
+      startDate: new Date(startMs).toISOString(),
+      endDate: new Date(nowMs).toISOString(),
+      timeZone,
+    };
+  }
+  if (period === 'last_month') {
+    const startMs = nowMs - 30 * DAY_MS;
+    return {
+      period,
+      startMs,
+      endMs: nowMs,
+      startDate: new Date(startMs).toISOString(),
+      endDate: new Date(nowMs).toISOString(),
+      timeZone,
+    };
+  }
+  if (period === 'custom') {
+    if (
+      input?.startDate === undefined ||
+      input?.startDate === null ||
+      input?.startDate === '' ||
+      input?.endDate === undefined ||
+      input?.endDate === null ||
+      input?.endDate === ''
+    ) {
+      throw new Error('Both start date/time and end date/time are required for custom range.');
+    }
+
+    const startMs =
+      typeof input.startDate === 'number'
+        ? input.startDate
+        : Date.parse(String(input.startDate));
+    const endMs =
+      typeof input.endDate === 'number' ? input.endDate : Date.parse(String(input.endDate));
+
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) {
+      throw new Error('Invalid custom start or end date/time.');
+    }
+    if (startMs > endMs) {
+      throw new Error('Start date/time cannot be later than end date/time.');
+    }
+    if (startMs > nowMs || endMs > nowMs) {
+      throw new Error('Future dates are not allowed.');
+    }
+    if (startMs < nowMs - MAX_AUDIT_RANGE_MS) {
+      throw new Error('Date range cannot exceed the previous 365 days.');
+    }
+
+    return {
+      period,
+      startMs,
+      endMs,
+      startDate: new Date(startMs).toISOString(),
+      endDate: new Date(endMs).toISOString(),
+      timeZone,
+    };
+  }
+
+  throw new Error(`Unsupported audit history period "${String(input?.period || '')}".`);
+}
+
+function getAuditTimestampMs(rec: any): number {
+  const raw = rec?.executedAt || rec?.createdAt;
+  if (!raw) return Number.NaN;
+  const ms = new Date(raw).getTime();
+  return Number.isNaN(ms) ? Number.NaN : ms;
+}
+
+async function isActiveProtectedBatch(strapi: Core.Strapi, batchId: string): Promise<boolean> {
+  if (!batchId) return false;
+  try {
+    const bulkService = strapi.plugin('bulk-updater')?.service('bulkUpdater');
+    if (bulkService && typeof bulkService.getBatchStatus === 'function') {
+      const statusRes = await bulkService.getBatchStatus(batchId);
+      const status = statusRes?.batch?.status;
+      if (status && ACTIVE_RUNTIME_BATCH_STATUSES.has(String(status))) {
+        return true;
+      }
+    }
+  } catch {
+    // Non-fatal: fail open only when job status tracker is absent; tracked active jobs are strictly protected above
+  }
+  return false;
+}
+
+async function partitionAuditRecordsForDeletion(
+  strapi: Core.Strapi,
+  records: any[],
+  startMs: number,
+  endMs: number
+): Promise<{ toDelete: any[]; toKeep: any[]; protectedBatchIds: string[] }> {
+  const toDelete: any[] = [];
+  const toKeep: any[] = [];
+  const protectedBatchIds: string[] = [];
+
+  for (const rec of records) {
+    const tsMs = getAuditTimestampMs(rec);
+    const inRange = Number.isFinite(tsMs) && tsMs >= startMs && tsMs <= endMs;
+    if (!inRange) {
+      toKeep.push(rec);
+      continue;
+    }
+
+    const batchId = rec?.batchId || rec?.documentId;
+    if (batchId && (await isActiveProtectedBatch(strapi, String(batchId)))) {
+      protectedBatchIds.push(String(batchId));
+      toKeep.push(rec);
+      continue;
+    }
+
+    toDelete.push(rec);
+  }
+
+  return { toDelete, toKeep, protectedBatchIds };
+}
+
+export interface AuditDeletePreviewRecord {
+  id?: any;
+  documentId?: string;
+  batchId: string;
+  collectionTypes: string[];
+  targetDocumentIds: string[];
+  totalTargetDocuments: number;
+  affectedAttributes: string[];
+  totalAffectedAttributes: number;
+  operationSource?: string | null;
+  operationType?: string | null;
+  userName?: string | null;
+  userEmail?: string | null;
+  executedAt?: string | null;
+  createdAt?: string | null;
+  auditStatus: 'Rolled Back' | 'Active (Applied)';
+  isRolledBack: boolean;
+  rolledBackAt?: string | null;
+  rolledBackBy?: string | null;
+  updatedCount?: number;
+  skippedCount?: number;
+  totalTargets?: number;
+}
+
+function parseAuditDiffsSafely(rawDiffs: any): any[] {
+  if (Array.isArray(rawDiffs)) return rawDiffs;
+  if (typeof rawDiffs === 'string' && rawDiffs.trim()) {
+    try {
+      const parsed = JSON.parse(rawDiffs);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+/**
+ * Extracts compact read-only metadata for a single paginated delete-preview record
+ * without returning full rollback snapshots (`oldValue`/`newValue`/`diffs`).
+ */
+export function summarizeAuditRecordForPreview(
+  rec: any,
+  strapi: Core.Strapi,
+  fields?: Record<string, string>
+): AuditDeletePreviewRecord {
+  const raw = rec?._raw || rec || {};
+  const f = fields || {};
+  const val = (key: string) => (f[key] && raw[f[key]] !== undefined ? raw[f[key]] : raw[key]);
+
+  const batchId = String(val('batchId') || rec?.batchId || rec?.documentId || rec?.id || '');
+  const rawAttr = val('attribute');
+  const attrStr = typeof rawAttr === 'string' && rawAttr.trim() ? rawAttr.trim() : '';
+  const diffs = parseAuditDiffsSafely(val('diffs'));
+
+  const collectionSet = new Set<string>();
+  const docIdSet = new Set<string>();
+  const attrSet = new Set<string>();
+  let hasCreatedDiff = false;
+
+  for (const d of diffs) {
+    if (!d || typeof d !== 'object') continue;
+    if (d.status === 'created') hasCreatedDiff = true;
+    const colDisplay =
+      d.collectionName ||
+      (d.uid ? strapi?.contentTypes?.[d.uid]?.info?.displayName || d.uid : null);
+    if (colDisplay) collectionSet.add(String(colDisplay));
+    if (d.documentId) docIdSet.add(String(d.documentId));
+    if (d.attribute) attrSet.add(String(d.attribute));
+  }
+
+  const isCsv = attrStr === 'CSV_IMPORT' || attrStr.startsWith('CSV');
+  if (collectionSet.size === 0 && isCsv) {
+    const csvMatch = /^CSV\s+\[([^\]]+)\](?::\s*(.+))?$/i.exec(attrStr);
+    if (csvMatch?.[1]) {
+      collectionSet.add(csvMatch[1].trim());
+    }
+    if (attrSet.size === 0 && csvMatch?.[2]) {
+      csvMatch[2]
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => Boolean(s) && s !== 'fields')
+        .forEach((s) => attrSet.add(s));
+    }
+  } else if (attrSet.size === 0 && attrStr && attrStr !== '(publish)' && attrStr !== 'CSV_IMPORT') {
+    attrSet.add(attrStr);
+  }
+
+  let operationSource: string | null = null;
+  let operationType: string | null = null;
+  if (attrStr) {
+    operationSource = isCsv ? 'CSV Import' : 'Bulk Workspace';
+    operationType = isCsv
+      ? hasCreatedDiff
+        ? 'CSV Create / Update'
+        : 'CSV Update'
+      : attrStr === '(publish)'
+      ? 'Bulk Publish'
+      : 'Bulk Attribute Update';
+  }
+
+  const allDocIds = Array.from(docIdSet);
+  const allAttrs = Array.from(attrSet);
+  const isRolledBack = Boolean(val('isRolledBack'));
+  const rawUserName = val('userName');
+  const rawUserEmail = val('userEmail');
+  const rawUpdated = val('updatedCount');
+  const rawSkipped = val('skippedCount');
+  const rawTotal = val('totalTargets');
+
+  return {
+    id: rec?.id ?? raw.id,
+    documentId: rec?.documentId ?? raw.documentId,
+    batchId,
+    collectionTypes: Array.from(collectionSet),
+    targetDocumentIds: allDocIds.slice(0, 5),
+    totalTargetDocuments: allDocIds.length,
+    affectedAttributes: allAttrs.slice(0, 6),
+    totalAffectedAttributes: allAttrs.length,
+    operationSource,
+    operationType,
+    userName: rawUserName ? String(rawUserName) : null,
+    userEmail: rawUserEmail ? String(rawUserEmail) : null,
+    executedAt: val('executedAt') || rec?.executedAt || raw.createdAt || null,
+    createdAt: raw.createdAt || rec?.createdAt || null,
+    auditStatus: isRolledBack ? 'Rolled Back' : 'Active (Applied)',
+    isRolledBack,
+    rolledBackAt: val('rolledBackAt') || null,
+    rolledBackBy: val('rolledBackBy') ? String(val('rolledBackBy')) : null,
+    updatedCount: typeof rawUpdated === 'number' ? rawUpdated : undefined,
+    skippedCount: typeof rawSkipped === 'number' ? rawSkipped : undefined,
+    totalTargets: typeof rawTotal === 'number' ? rawTotal : undefined,
+  };
+}
+
+async function runInOptionalDbTransaction<T>(strapi: Core.Strapi, fn: () => Promise<T>): Promise<T> {
+  const db = (strapi as any).db;
+  if (db && typeof db.transaction === 'function') {
+    return await db.transaction(async () => await fn());
+  }
+  return await fn();
 }
 
 export default ({ strapi }: { strapi: Core.Strapi }) => ({
@@ -1039,6 +1353,286 @@ export default ({ strapi }: { strapi: Core.Strapi }) => ({
         revertedCount,
         overwrittenBatchIds: overlap.hasOverlap ? overlap.newerActiveBatchIds : [],
         details: rollbackDetails,
+      };
+    });
+  },
+
+  /**
+   * Resolves the authoritative timezone configured for the plugin/server.
+   */
+  getAuthoritativeTimezone(): string {
+    try {
+      return getExecutionWindowConfig(strapi)?.timeZone || DEFAULT_PLUGIN_TIMEZONE;
+    } catch {
+      return DEFAULT_PLUGIN_TIMEZONE;
+    }
+  },
+
+  /**
+   * Retrieves audit history filtered by a validated date/time period while preserving full
+   * historical overlap & rollback eligibility calculations across all remaining records.
+   */
+  async getFilteredHistory(params: {
+    period?: string;
+    startDate?: string;
+    endDate?: string;
+  }) {
+    const timeZone = this.getAuthoritativeTimezone();
+    const resolved = resolveAndValidateAuditPeriod({
+      period: params?.period || 'last_24_hours',
+      startDate: params?.startDate,
+      endDate: params?.endDate,
+      timeZone,
+    });
+
+    const baseResult = await this.getHistory();
+    if (!baseResult.enabled) {
+      return {
+        ...baseResult,
+        filterMeta: {
+          period: resolved.period,
+          startDate: resolved.startDate,
+          endDate: resolved.endDate,
+          timeZone: resolved.timeZone,
+          matchedCount: 0,
+          totalUnfilteredCount: 0,
+        },
+      };
+    }
+
+    const allRecords = Array.isArray(baseResult.history) ? baseResult.history : [];
+    const filteredHistory = allRecords.filter((rec: any) => {
+      const tsMs = getAuditTimestampMs(rec);
+      return Number.isFinite(tsMs) && tsMs >= resolved.startMs && tsMs <= resolved.endMs;
+    });
+
+    return {
+      ...baseResult,
+      history: filteredHistory,
+      filterMeta: {
+        period: resolved.period,
+        startDate: resolved.startDate,
+        endDate: resolved.endDate,
+        timeZone: resolved.timeZone,
+        matchedCount: filteredHistory.length,
+        totalUnfilteredCount: allRecords.length,
+      },
+    };
+  },
+
+  /**
+   * Previews eligible audit records matching the given period without deleting anything.
+   * Reuses the exact same date-filtering and active-operation protection logic as deletion,
+   * and optionally returns a bounded paginated slice of read-only summary metadata.
+   */
+  async previewDeleteHistory(params: {
+    period?: string;
+    startDate?: string;
+    endDate?: string;
+    includeRecords?: boolean;
+    page?: number | string;
+    pageSize?: number | string;
+  }) {
+    const config = this.getAuditConfig();
+    if (!config.enabled) {
+      throw new Error(config.error || 'Audit trail is not configured or disabled.');
+    }
+    if (config.mode === 'enterprise_native' && !config.contentType) {
+      throw new Error(
+        'Strapi Enterprise Native Audit Logs are read-only and cannot be deleted from the plugin.'
+      );
+    }
+
+    const timeZone = this.getAuthoritativeTimezone();
+    const resolved = resolveAndValidateAuditPeriod({
+      period: params?.period,
+      startDate: params?.startDate,
+      endDate: params?.endDate,
+      timeZone,
+    });
+
+    let allRecords: any[] = [];
+    if (config.mode === 'store') {
+      const store = strapi.store({ type: 'plugin', name: 'bulk-updater', key: 'audit-history' });
+      const stored = (await store.get({})) || { history: [] };
+      const rawHistory = Array.isArray(stored.history) ? stored.history : [];
+      allRecords = sortAuditRecordsDesc(rawHistory);
+    } else {
+      if (!config.contentType || !config.fields) {
+        throw new Error('Audit trail is not configured or disabled.');
+      }
+      const f = config.fields;
+      const records: any[] = await strapi.documents(config.contentType as any).findMany({
+        sort: { createdAt: 'desc' } as any,
+      });
+      const normalizedMeta = (records || []).map((r: any) => ({
+        id: r.id,
+        documentId: r.documentId,
+        batchId: r[f.batchId] || r.documentId,
+        executedAt: r[f.executedAt] || r.createdAt,
+        createdAt: r.createdAt,
+        _raw: r,
+      }));
+      allRecords = sortAuditRecordsDesc(normalizedMeta);
+    }
+
+    const { toDelete, protectedBatchIds } = await partitionAuditRecordsForDeletion(
+      strapi,
+      allRecords,
+      resolved.startMs,
+      resolved.endMs
+    );
+
+    const response: any = {
+      success: true,
+      eligibleCount: toDelete.length,
+      protectedCount: protectedBatchIds.length,
+      protectedBatchIds,
+      period: resolved.period,
+      startDate: resolved.startDate,
+      endDate: resolved.endDate,
+      timeZone: resolved.timeZone,
+    };
+
+    if (params?.includeRecords) {
+      const requestedSize = Number(params.pageSize);
+      const pageSize =
+        Number.isFinite(requestedSize) && requestedSize > 0
+          ? Math.min(50, Math.floor(requestedSize))
+          : 10;
+      const total = toDelete.length;
+      const totalPages = Math.max(1, Math.ceil(total / pageSize));
+      const requestedPage = Number(params.page);
+      const page =
+        Number.isFinite(requestedPage) && requestedPage > 0
+          ? Math.min(totalPages, Math.floor(requestedPage))
+          : 1;
+      const startIdx = (page - 1) * pageSize;
+      const pageItems = toDelete.slice(startIdx, startIdx + pageSize);
+
+      response.records = pageItems.map((rec: any) =>
+        summarizeAuditRecordForPreview(rec, strapi, config.fields)
+      );
+      response.pagination = {
+        page,
+        pageSize,
+        total,
+        totalPages,
+      };
+    }
+
+    return response;
+  },
+
+  /**
+   * Permanently deletes matching audit records and their embedded rollback snapshots
+   * inside the rollback lock (and inside a DB transaction in contentType mode).
+   */
+  async deleteHistoryByPeriod(
+    params: { period?: string; startDate?: string; endDate?: string },
+    currentUser?: any
+  ) {
+    return withRollbackLock(async () => {
+      const config = this.getAuditConfig();
+      if (!config.enabled) {
+        throw new Error(config.error || 'Audit trail is not configured or disabled.');
+      }
+      if (config.mode === 'enterprise_native' && !config.contentType) {
+        throw new Error(
+          'Strapi Enterprise Native Audit Logs are read-only and cannot be deleted from the plugin.'
+        );
+      }
+
+      const timeZone = this.getAuthoritativeTimezone();
+      const resolved = resolveAndValidateAuditPeriod({
+        period: params?.period,
+        startDate: params?.startDate,
+        endDate: params?.endDate,
+        timeZone,
+      });
+
+      let deletedCount = 0;
+      let protectedBatchIds: string[] = [];
+
+      if (config.mode === 'store') {
+        const store = strapi.store({ type: 'plugin', name: 'bulk-updater', key: 'audit-history' });
+        const stored = (await store.get({})) || { history: [] };
+        const rawHistory = Array.isArray(stored.history) ? stored.history : [];
+
+        const partition = await partitionAuditRecordsForDeletion(
+          strapi,
+          rawHistory,
+          resolved.startMs,
+          resolved.endMs
+        );
+        protectedBatchIds = partition.protectedBatchIds;
+
+        if (partition.toDelete.length > 0) {
+          await store.set({ value: { history: partition.toKeep } });
+          deletedCount = partition.toDelete.length;
+        }
+      } else {
+        if (!config.contentType || !config.fields) {
+          throw new Error('Audit trail is not configured or disabled.');
+        }
+
+        const f = config.fields;
+        const allRecords: any[] = await strapi.documents(config.contentType as any).findMany({
+          sort: { createdAt: 'desc' } as any,
+        });
+
+        const normalized = (allRecords || []).map((r: any) => ({
+          id: r.id,
+          documentId: r.documentId,
+          batchId: r[f.batchId] || r.documentId,
+          executedAt: r[f.executedAt] || r.createdAt,
+          createdAt: r.createdAt,
+        }));
+
+        const partition = await partitionAuditRecordsForDeletion(
+          strapi,
+          normalized,
+          resolved.startMs,
+          resolved.endMs
+        );
+        protectedBatchIds = partition.protectedBatchIds;
+
+        if (partition.toDelete.length > 0) {
+          await runInOptionalDbTransaction(strapi, async () => {
+            for (const rec of partition.toDelete) {
+              const targetDocId = rec.documentId || rec.id;
+              await strapi.documents(config.contentType as any).delete({
+                documentId: targetDocId,
+              });
+            }
+          });
+          deletedCount = partition.toDelete.length;
+        }
+      }
+
+      if (deletedCount > 0) {
+        await this.recordToEnterpriseNative(
+          'bulk-updater.audit-delete',
+          {
+            period: resolved.period,
+            startDate: resolved.startDate,
+            endDate: resolved.endDate,
+            deletedCount,
+            protectedCount: protectedBatchIds.length,
+          },
+          currentUser
+        );
+      }
+
+      return {
+        success: true,
+        deletedCount,
+        protectedCount: protectedBatchIds.length,
+        protectedBatchIds,
+        period: resolved.period,
+        startDate: resolved.startDate,
+        endDate: resolved.endDate,
+        timeZone: resolved.timeZone,
       };
     });
   },

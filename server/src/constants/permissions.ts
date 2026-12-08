@@ -26,6 +26,8 @@ export const PERMISSIONS = {
   auditView: `plugin::${PLUGIN_ID}.audit.view`,
   auditDetails: `plugin::${PLUGIN_ID}.audit.details`,
   auditRollback: `plugin::${PLUGIN_ID}.audit.rollback`,
+  auditHistoryFilter: `plugin::${PLUGIN_ID}.audit.history-filter`,
+  auditHistoryDelete: `plugin::${PLUGIN_ID}.audit.history-delete`,
 
   // Approvals (Maker-Checker)
   approvalView: `plugin::${PLUGIN_ID}.approval.view`,
@@ -166,6 +168,20 @@ export const BULK_UPDATER_PERMISSION_ACTIONS: BulkUpdaterPermissionAction[] = [
     section: 'plugins',
     displayName: 'Execute Batch Rollback',
     uid: 'audit.rollback',
+    pluginName: PLUGIN_ID,
+    subCategory: 'Audit Trail',
+  },
+  {
+    section: 'plugins',
+    displayName: 'Filter & View Audit History',
+    uid: 'audit.history-filter',
+    pluginName: PLUGIN_ID,
+    subCategory: 'Audit Trail',
+  },
+  {
+    section: 'plugins',
+    displayName: 'Delete Audit History',
+    uid: 'audit.history-delete',
     pluginName: PLUGIN_ID,
     subCategory: 'Audit Trail',
   },
