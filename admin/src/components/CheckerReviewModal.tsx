@@ -249,7 +249,7 @@ const CheckerReviewModal: React.FC<CheckerReviewModalProps> = ({
                 )}
               </Flex>
               <Typography variant="pi" textColor="neutral600">
-                Submitted by <strong>{batch.createdBy?.email || 'admin'}</strong> on {new Date(batch.createdAt).toLocaleString()}
+                Submitted by <strong>{batch.createdBy?.email || 'admin'}</strong> on {new Date(batch.createdAt).toLocaleString(undefined, { timeZone: 'Asia/Kolkata' })}
               </Typography>
               {batch.makerNotes && (
                 <Box marginTop={2} padding={2} background="neutral150" hasRadius style={{ borderLeft: '3px solid #4945ff' }}>

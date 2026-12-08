@@ -26,6 +26,8 @@ export const PERMISSIONS = {
   auditView: `plugin::${PLUGIN_ID}.audit.view`,
   auditDetails: `plugin::${PLUGIN_ID}.audit.details`,
   auditRollback: `plugin::${PLUGIN_ID}.audit.rollback`,
+  auditHistoryFilter: `plugin::${PLUGIN_ID}.audit.history-filter`,
+  auditHistoryDelete: `plugin::${PLUGIN_ID}.audit.history-delete`,
 
   // Approvals (Maker-Checker)
   approvalView: `plugin::${PLUGIN_ID}.approval.view`,
