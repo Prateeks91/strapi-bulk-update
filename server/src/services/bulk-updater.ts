@@ -1116,7 +1116,24 @@ export function buildCollectionQueryFilters(
         if (isRootDz) {
           // Dynamic zone evaluated in-memory
         } else {
-          const deepFilter = buildDeepFilter(parts, condition);
+          const parentParts = parts.slice(0, -1);
+          const leafKey = parts[parts.length - 1];
+          let nestedClause: any;
+          if (normOp === 'empty' && isStringLike) {
+            nestedClause = {
+              $or: [
+                { [leafKey]: { $null: true } },
+                { [leafKey]: { $eq: '' } },
+              ],
+            };
+          } else if (normOp === 'notempty' && isStringLike) {
+            nestedClause = {
+              [leafKey]: { $notNull: true, $ne: '' },
+            };
+          } else {
+            nestedClause = { [leafKey]: condition };
+          }
+          const deepFilter = buildDeepFilter(parentParts, nestedClause);
           Object.assign(filters, deepFilter);
         }
       } else {
