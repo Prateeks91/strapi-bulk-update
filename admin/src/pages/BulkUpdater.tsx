@@ -4422,22 +4422,31 @@ const BulkUpdater: React.FC = () => {
                           startIcon={<Download />}
                           onClick={async () => {
                             try {
-                              const params = new URLSearchParams();
-                              if (selectedAttribute) params.set('attribute', selectedAttribute);
-                              if (filterOperator && filterOperator !== 'none') {
-                                params.set('filterOperator', filterOperator);
-                                if (filterQuery) params.set('filterQuery', filterQuery);
+                              const appliedSnapshot = appliedSearchFilterRef.current;
+                              const exportPayload: Record<string, any> = {};
+                              if (selectedAttribute) exportPayload.attribute = selectedAttribute;
+                              if (appliedSnapshot.searchAttribute) {
+                                exportPayload.searchAttribute = appliedSnapshot.searchAttribute;
                               }
-                              if (entrySearch && entrySearch.trim()) {
-                                params.set('search', entrySearch.trim());
+                              if (appliedSnapshot.filterOperator && appliedSnapshot.filterOperator !== 'none') {
+                                exportPayload.filterOperator = appliedSnapshot.filterOperator;
+                                if (appliedSnapshot.filterQuery) {
+                                  exportPayload.filterQuery = appliedSnapshot.filterQuery;
+                                }
+                              }
+                              if (appliedSnapshot.entrySearch && appliedSnapshot.entrySearch.trim()) {
+                                exportPayload.search = appliedSnapshot.entrySearch.trim();
                               }
 
-                              // If entries are checked in this collection, export only checked entries
-                              const colSelectedDocIds = col.entries
-                                .filter((e) => selectedEntries[`${col.uid}${KEY_SEP}${e.documentId}`])
-                                .map((e) => e.documentId);
+                              // Derive checked documentIds for this collection across all pages from selectedEntries
+                              // (avoid stale col.entries initial preview slice from /models)
+                              const colKeyPrefix = `${col.uid}${KEY_SEP}`;
+                              const colSelectedDocIds = Object.keys(selectedEntries)
+                                .filter((key) => key.startsWith(colKeyPrefix) && selectedEntries[key])
+                                .map((key) => key.slice(colKeyPrefix.length))
+                                .filter(Boolean);
                               if (colSelectedDocIds.length > 0) {
-                                params.set('documentIds', colSelectedDocIds.join(','));
+                                exportPayload.documentIds = colSelectedDocIds;
                               }
 
                               // Selected-columns CSV export (Enhancement 2):
@@ -4449,16 +4458,16 @@ const BulkUpdater: React.FC = () => {
                                   if (!selectedDataAttrs.includes(attr)) selectedDataAttrs.push(attr);
                                 } else if ((c.key === 'target_attr' || c.key === 'current_attr') && selectedAttribute) {
                                   if (!selectedDataAttrs.includes(selectedAttribute)) selectedDataAttrs.push(selectedAttribute);
-                                } else if (c.key === 'search_attr' && searchAttribute) {
-                                  if (!selectedDataAttrs.includes(searchAttribute)) selectedDataAttrs.push(searchAttribute);
+                                } else if (c.key === 'search_attr' && appliedSnapshot.searchAttribute) {
+                                  if (!selectedDataAttrs.includes(appliedSnapshot.searchAttribute)) selectedDataAttrs.push(appliedSnapshot.searchAttribute);
                                 }
                               }
                               if (selectedDataAttrs.length > 0) {
-                                params.set('selectedColumns', selectedDataAttrs.join(','));
-                                params.set('exportMode', 'selective');
+                                exportPayload.selectedColumns = selectedDataAttrs;
+                                exportPayload.exportMode = 'selective';
                               }
 
-                              const res = await get(`/bulk-updater/csv/export/${col.uid}?${params.toString()}`);
+                              const res = await post(`/bulk-updater/csv/export/${col.uid}`, exportPayload);
                               const csvStr = res.data?.csvContent || (typeof res.data === 'string' ? res.data : '');
                               if (!csvStr) {
                                 toggleNotification({
@@ -4479,7 +4488,7 @@ const BulkUpdater: React.FC = () => {
                               URL.revokeObjectURL(url);
                               toggleNotification({
                                 type: 'success',
-                                message: `Exported ${res.data?.count ?? (colSelectedDocIds.length || col.entries.length)} ${col.displayName} entries to Excel CSV`,
+                                message: `Exported ${res.data?.count ?? (colSelectedDocIds.length || entries.length)} ${col.displayName} entries to Excel CSV`,
                               });
                             } catch (e: any) {
                               toggleNotification({
